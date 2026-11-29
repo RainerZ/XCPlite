@@ -12,7 +12,7 @@ use std::num::Wrapping;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use tokio::time::{Duration, Instant};
-use xcp_registry::*;
+use xcpclient::xcp_registry::*;
 
 use xcpclient::xcp_client::xcp::*;
 use xcpclient::xcp_client::*;
@@ -608,7 +608,7 @@ async fn test_calibration(xcp_client: &mut XcpClient) -> bool {
 // Setup test (XCP on ETH)
 // Connect, upload A2l, check EPK, check id, ...
 pub async fn test_setup(
-    protocol: &'static str,
+    protocol: TransportProtocol,
     dest_addr: std::net::SocketAddr,
     local_addr: std::net::SocketAddr,
     load_a2l: bool,
@@ -622,7 +622,7 @@ pub async fn test_setup(
 
     info!("  dest_addr: {}", dest_addr);
     info!("  local_addr: {}", local_addr);
-    let mut xcp_client = XcpClient::new(protocol, dest_addr, local_addr, 0);
+    let mut xcp_client = XcpClient::new(protocol, dest_addr, local_addr);
     let daq_decoder: Arc<parking_lot::lock_api::Mutex<parking_lot::RawMutex, DaqDecoder>> = Arc::new(Mutex::new(DaqDecoder::new()));
     let serv_text_decoder = ServTextDecoder::new();
     xcp_client
@@ -783,7 +783,7 @@ pub async fn test_disconnect(xcp_client: &mut XcpClient) -> bool {
 
 // Returns true if all tests passed
 pub async fn test_executor(
-    protocol: &'static str,
+    protocol: TransportProtocol,
     dest_addr: std::net::SocketAddr,
     local_addr: std::net::SocketAddr,
     test_mode_cal: TestModeCal,

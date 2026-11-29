@@ -97,24 +97,38 @@ struct Store {
 pub enum LastValue {
     /// The signal is not part of the running measurement, or no measurement is running
     NotMeasured,
-    /// No sample of the signal was received since the measurement start, with the name of its event
-    NoSample { event_name: Option<String> },
-    /// The physical values of all elements with the unit, and the time since the sample was received
-    Value { values: Vec<A2lValue>, unit: String, age: Duration },
+    /// No sample of the signal was received since the measurement start
+    NoSample {
+        /// Name of the event of the signal
+        event_name: Option<String>,
+    },
+    /// The last sample of the signal
+    Value {
+        /// Physical values of all elements
+        values: Vec<A2lValue>,
+        /// Unit of the signal
+        unit: String,
+        /// Time since the sample was received
+        age: Duration,
+    },
 }
 
 /// Statistics of a signal in a time window
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowStatistics {
+    /// Name of the signal
     pub name: String,
+    /// Unit of the signal
     pub unit: String,
+    /// Name of the event of the signal
     pub event_name: Option<String>,
     /// Number of samples in the window
     pub count: u64,
     /// Minimum, maximum and mean of the first element, None if there was no sample or the signal is not a number (enum)
     pub min_max_mean: Option<(f64, f64, f64)>,
-    /// Physical values of all elements of the first and of the last sample, None if there was no sample
+    /// Physical values of all elements of the first sample, None if there was no sample
     pub first: Option<Vec<A2lValue>>,
+    /// Physical values of all elements of the last sample, None if there was no sample
     pub last: Option<Vec<A2lValue>>,
 }
 
@@ -123,6 +137,7 @@ pub struct WindowStatistics {
 pub struct ValueStore(Arc<Mutex<Store>>);
 
 impl ValueStore {
+    /// An empty store, without a measurement
     pub fn new() -> ValueStore {
         ValueStore::default()
     }

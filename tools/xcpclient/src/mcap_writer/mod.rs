@@ -175,6 +175,7 @@ fn ros1_message_definition(daq: usize, daq_list: &XcpDaqList) -> (String, BTreeM
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // McapWriter
 
+/// Writes measurement data to an MCAP file, one channel per DAQ list with the event name as topic
 pub struct McapWriter<W: Write + Seek + Send> {
     writer: Option<Writer<W>>, // None after stop
     finished: Option<W>,       // The underlying writer after stop

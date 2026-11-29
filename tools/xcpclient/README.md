@@ -68,15 +68,13 @@ Options:
   -V, --version            Print version
 
 Connection:
-      --dest-addr <ADDR>       XCP server address (IP address or IP:port) [default: 127.0.0.1]
-      --port <PORT>            XCP server port number, used when --dest-addr has no port [default: 5555]
-      --bind-addr <ADDR>       Local bind address (IP address or IP:port) [default: 0.0.0.0]
-      --baud-rate <BAUD_RATE>  Baud rate for XCP communication (only applicable for certain protocols) [default: 115200]
-      --tcp                    Use TCP for XCP communication
-      --udp                    Use UDP for XCP communication
-      --sxi                    Use SxI for XCP communication
-      --connect-mode <MODE>    XCP connect mode [default: 0]
-      --offline                Force offline mode, no network communication
+      --dest-addr <ADDR>     XCP server address (IP address or IP:port) [default: 127.0.0.1]
+      --port <PORT>          XCP server port number, used when --dest-addr has no port [default: 5555]
+      --bind-addr <ADDR>     Local bind address (IP address or IP:port) [default: 0.0.0.0]
+      --tcp                  Use TCP for XCP communication
+      --udp                  Use UDP for XCP communication
+      --connect-mode <MODE>  XCP connect mode [default: 0]
+      --offline              Force offline mode, no network communication
 
 A2L file:
       --a2l <FILE>           Name of the A2L file
@@ -182,19 +180,11 @@ Connection:
           
           [default: 0.0.0.0]
 
-      --baud-rate <BAUD_RATE>
-          Baud rate for XCP communication (only applicable for certain protocols)
-          
-          [default: 115200]
-
       --tcp
           Use TCP for XCP communication
 
       --udp
           Use UDP for XCP communication
-
-      --sxi
-          Use SxI for XCP communication
 
       --connect-mode <MODE>
           XCP connect mode

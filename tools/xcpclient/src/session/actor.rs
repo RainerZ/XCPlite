@@ -37,9 +37,9 @@ use log::{debug, error, info, trace, warn};
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{DefaultEvent, DescriptionSource, EpkCheck, ParameterInfo, ParameterValue, Session, TargetInfo};
+use super::{A2lSource, DefaultEvent, EpkCheck, ParameterInfo, ParameterValue, Session, TargetInfo};
 use crate::value_writer::{LastValue, ValueStore};
-use crate::xcp_client::{A2lTypeEncoding, A2lValue, XcpMeasurementInfo, XcpTextDecoder};
+use crate::xcp_client::{A2lTypeEncoding, A2lValue, TransportProtocol, XcpMeasurementInfo, XcpTextDecoder};
 
 mod measure;
 pub use measure::{MeasureRequest, SAMPLE_DURATION_DEFAULT_MS, SAMPLE_DURATION_MAX_MS, SAMPLE_NAMES_MAX, SampleRequest};
@@ -48,10 +48,6 @@ use measure::{PendingSample, Recording};
 mod files;
 use files::warnings_text;
 pub use files::{CreateA2lRequest, LoadA2lRequest};
-
-/// The A2ML description of XCP, an A2L file uploaded from an XCPlite target includes it by name
-const XCP_104_AML: &str = include_str!("../../XCP_104.aml");
-const XCP_104_AML_NAME: &str = "XCP_104.aml";
 
 /// Number of SERV_TEXT lines of the target kept for status
 const SERV_TEXT_LINES: usize = 20;
@@ -65,23 +61,6 @@ const ARRAY_ELEMENTS_SHOWN: usize = 16;
 
 //------------------------------------------------------------------------
 // Requests
-
-/// Transport protocol of XCP on Ethernet
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum TransportProtocol {
-    Udp,
-    Tcp,
-}
-
-impl TransportProtocol {
-    /// Protocol name as the session and the XCP client use it
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TransportProtocol::Udp => "UDP",
-            TransportProtocol::Tcp => "TCP",
-        }
-    }
-}
 
 /// Defaults for the connect request, from the command line and the config file
 #[derive(Debug, Clone)]
@@ -667,12 +646,12 @@ impl SessionActor {
     // Lines about the connected target and its description
     fn target_lines(&self, session: &Session) -> Vec<String> {
         let target: TargetInfo = session.target_info();
-        let description = session.description();
+        let description = session.a2l_info();
         let mut lines = Vec::new();
         lines.push(format!("Target: {}, connected for {}", target.name_and_address(), format_duration(target.connected_for)));
         let epk = if target.epk.is_empty() { "none".to_string() } else { target.epk.clone() };
         let file = match description.map(|d| d.source) {
-            Some(DescriptionSource::Created) => "ELF file",
+            Some(A2lSource::Created) => "ELF file",
             _ => "A2L file",
         };
         lines.push(match description.map(|d| d.epk_check) {
@@ -706,13 +685,13 @@ impl SessionActor {
             Some(session) => {
                 if self.recording.is_some() {
                     lines.push("State: measuring".to_string());
-                } else if session.description().is_some() {
+                } else if session.a2l_info().is_some() {
                     lines.push("State: ready".to_string());
                 } else {
                     lines.push("State: connected, no description of the target loaded".to_string());
                 }
                 lines.extend(self.target_lines(session));
-                if session.description().is_none() {
+                if session.a2l_info().is_none() {
                     lines.push("Call xcp_connect again with an A2L file (a2l) or an ELF file (elf) to load a description.".to_string());
                 }
                 if let Some(recording) = &self.recording {
@@ -771,7 +750,7 @@ impl SessionActor {
         if let Some(session) = &self.session {
             // Connected: the same target is not connected again, another target is an error
             let target = session.target_info();
-            if target.dest_addr != dest_addr || target.protocol != protocol.as_str() {
+            if target.dest_addr != dest_addr || target.protocol != protocol {
                 return Err(format!(
                     "Already connected to {}. Call xcp_disconnect first to connect to {} ({}).",
                     target.name_and_address(),
@@ -780,15 +759,16 @@ impl SessionActor {
                 ));
             }
             // A description is loaded again only if the request asks for it
-            if session.description().is_some() && request.a2l.is_none() && request.elf.is_none() && !request.accept_epk_mismatch {
+            if session.a2l_info().is_some() && request.a2l.is_none() && request.elf.is_none() && !request.accept_epk_mismatch {
                 return Ok(format!("Already connected, nothing changed.\n{}", self.status()));
             }
             if self.recording.is_some() {
                 return Err("A measurement is running with the loaded description. Stop it with xcp_measure_stop first.".to_string());
             }
         } else {
-            let mut session = Session::new(protocol.as_str(), dest_addr, self.defaults.bind_addr, 0);
-            if let Err(e) = session.connect(self.defaults.connect_mode, ServTextBuffer(Arc::clone(&self.serv_text))).await {
+            let mut session = Session::new(protocol, dest_addr);
+            session.set_bind_addr(self.defaults.bind_addr);
+            if let Err(e) = session.connect_with(self.defaults.connect_mode, ServTextBuffer(Arc::clone(&self.serv_text))).await {
                 let _ = session.disconnect().await;
                 let e = e.to_string();
                 return Err(format!(
@@ -837,7 +817,7 @@ impl SessionActor {
     fn ready(session: &mut Option<Session>) -> Result<&mut Session, String> {
         match session {
             None => Err(NOT_CONNECTED.to_string()),
-            Some(session) if session.description().is_none() => Err(NO_DESCRIPTION.to_string()),
+            Some(session) if session.a2l_info().is_none() => Err(NO_DESCRIPTION.to_string()),
             Some(session) => Ok(session),
         }
     }
@@ -998,7 +978,7 @@ impl SessionActor {
 
     // Read the old value, check the limits, write and read back
     async fn write_parameter(session: &mut Session, name: &str, value: f64) -> Result<String, WriteError> {
-        let failed = |e: Box<dyn std::error::Error>| WriteError::Failed(e.to_string());
+        let failed = |e: crate::Error| WriteError::Failed(e.to_string());
         let old = session.read_parameter(name).await.map_err(failed)?;
         if value < old.limits.lower || value > old.limits.upper {
             return Err(WriteError::Refused(format!(

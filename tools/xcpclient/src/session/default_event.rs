@@ -6,7 +6,9 @@
 /// A name follows the C identifier rules and is resolved to an event id against the registry event list once it is complete.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DefaultEvent {
+    /// Event id
     Id(u16),
+    /// Event name
     Name(String),
 }
 

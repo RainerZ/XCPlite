@@ -1,3 +1,10 @@
+//! Constants, error type and command builder of the XCP protocol.
+//!
+//! The constants have the names and values of the ASAM XCP specification: `CRC_` are the
+//! response codes of a command, `CC_` the command codes, `IDT_` the id types of GET_ID
+//! (`IDT_VECTOR_` are extensions) and `CAL_PAGE_MODE_` the modes of GET_CAL_PAGE and
+//! SET_CAL_PAGE. `ERROR_` are the error codes of xcpclient itself, from 0xF0 on.
+
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
 
@@ -112,6 +119,7 @@ pub const ERROR_NOT_FOUND: u8 = 0xFA;
 pub const ERROR_NOT_CONNECTED: u8 = 0xFB;
 pub const ERROR_RESPONSE_LENGTH: u8 = 0xFC;
 
+/// Error response of the XCP server or error of the client: a code (`CRC_` or `ERROR_`) and the command it belongs to
 #[derive(Default)]
 pub struct XcpError {
     code: u8,
@@ -119,9 +127,11 @@ pub struct XcpError {
 }
 
 impl XcpError {
+    /// Create an error from a code (`CRC_` or `ERROR_`) and a command code
     pub fn new(code: u8, cmd: u8) -> XcpError {
         XcpError { code, cmd }
     }
+    /// The code of the error (`CRC_` or `ERROR_`)
     pub fn get_error_code(&self) -> u8 {
         self.code
     }
@@ -254,6 +264,7 @@ impl std::error::Error for XcpError {}
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // XCP command enum
 
+/// The XCP commands by name, used in the text of an XcpError
 #[derive(Debug)]
 pub enum XcpCommand {
     Connect = CC_CONNECT as isize,
@@ -353,11 +364,13 @@ impl From<u8> for XcpCommand {
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // Build XCP commands with transport layer header
 
+/// Builds a command packet with the transport layer header of XCP on Ethernet
 pub struct XcpCommandBuilder {
     data: BytesMut,
 }
 
 impl XcpCommandBuilder {
+    /// Start a command with its command code
     pub fn new(command_code: u8) -> XcpCommandBuilder {
         let mut cmd = XcpCommandBuilder {
             data: BytesMut::with_capacity(12),
@@ -367,28 +380,33 @@ impl XcpCommandBuilder {
         cmd.data.put_u8(command_code);
         cmd
     }
+    /// Append a byte
     pub fn add_u8(&mut self, value: u8) -> &mut Self {
         self.data.put_u8(value);
         self
     }
 
+    /// Append bytes
     pub fn add_u8_slice(&mut self, value: &[u8]) -> &mut Self {
         self.data.put_slice(value);
         self
     }
 
+    /// Append a 16 bit value, little endian, panics if the position is not aligned
     pub fn add_u16(&mut self, value: u16) -> &mut Self {
         assert!(self.data.len() & 1 == 0, "add_u16: unaligned");
         self.data.put_u16_le(value);
         self
     }
 
+    /// Append a 32 bit value, little endian, panics if the position is not aligned
     pub fn add_u32(&mut self, value: u32) -> &mut Self {
         assert!(self.data.len() & 3 == 0, "add_u32: unaligned");
         self.data.put_u32_le(value);
         self
     }
 
+    /// Set the length in the header and return the packet
     pub fn build(&mut self) -> &[u8] {
         let mut len: u16 = self.data.len().try_into().unwrap();
         assert!(len >= 5);

@@ -22,6 +22,7 @@ fn csv_field(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Writes measurement data as CSV, one row per signal and sample: time_ns,daq,name,value,unit
 pub struct CsvWriter<W: Write + Send> {
     writer: W,
     skip: HashSet<String>, // Signals not written
@@ -35,6 +36,7 @@ impl CsvWriter<io::BufWriter<std::fs::File>> {
 }
 
 impl<W: Write + Send> CsvWriter<W> {
+    /// A writer to any output
     pub fn new(writer: W) -> Self {
         CsvWriter { writer, skip: HashSet::new() }
     }

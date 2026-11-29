@@ -7,7 +7,7 @@
 // It offers the steps xcpclient is made of, one method per step:
 //
 //   connect               Connect and identify the target (GET_ID)
-//   load_description      Upload, create or load the A2L file, see module description
+//   load_a2l_with      Upload, create or load the A2L file, see module description
 //   find_parameters, read_parameter, write_parameter, upload_parameters, download_parameters
 //   find_measurements, describe_measurement, start_measurement, stop_measurement
 //   disconnect
@@ -15,7 +15,6 @@
 // The command line (main.rs) calls these steps in a fixed order, controlled by its arguments. Decisions which need the user
 // (EPK mismatch) are callbacks, output to the console is left to the caller.
 
-use std::error::Error;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,25 +30,29 @@ use crate::daq_writer::{DaqDecoder, DaqWriter};
 use crate::mcap_writer::McapWriter;
 use crate::mdf_writer::MdfWriter;
 use crate::perfetto_writer::{self, PerfettoWriter, TraceAuto};
+use crate::value_writer::ValueStore;
 use crate::xcp_client::*;
 
 mod default_event;
 pub use default_event::DefaultEvent;
 
 mod description;
-pub use description::{DescriptionOptions, a2l_file_path};
+pub use description::A2lOptions;
+pub(crate) use description::a2l_file_path;
 
+// The session actor of the MCP server mode
 mod actor;
-pub use actor::{
+#[allow(unused_imports)]
+pub(crate) use actor::{
     ConnectRequest, CreateA2lRequest, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, ListRequest, LoadA2lRequest, MeasureRequest, READ_NAMES_MAX, SAMPLE_DURATION_DEFAULT_MS,
-    SAMPLE_DURATION_MAX_MS, SAMPLE_NAMES_MAX, SampleRequest, SessionDefaults, SessionHandle, TransportProtocol, default_file_dir,
+    SAMPLE_DURATION_MAX_MS, SAMPLE_NAMES_MAX, SampleRequest, SessionDefaults, SessionHandle, default_file_dir,
 };
 
 //------------------------------------------------------------------------
 // Address of the target
 
 /// Parse the address of a target: an IP address, with the default port, or IP:port
-pub fn parse_dest_addr(dest_addr: &str, default_port: u16) -> Result<SocketAddr, Box<dyn Error>> {
+pub fn parse_dest_addr(dest_addr: &str, default_port: u16) -> crate::Result<SocketAddr> {
     // Try to parse as a complete socket address first (IP:port)
     if let Ok(addr) = dest_addr.parse::<SocketAddr>() {
         return Ok(addr);
@@ -72,11 +75,13 @@ pub fn parse_dest_addr(dest_addr: &str, default_port: u16) -> Result<SocketAddr,
 pub struct TargetInfo {
     /// Name of the target ECU from GET_ID, may be empty
     pub ecu_name: String,
+    /// Address of the XCP server
     pub dest_addr: SocketAddr,
-    /// "TCP", "UDP" or "SxI"
-    pub protocol: &'static str,
+    /// Transport protocol of the connection
+    pub protocol: TransportProtocol,
     /// EPK reported by the target, empty if the target has none
     pub epk: String,
+    /// Properties of the XCP server, read at connect
     pub xcp: XcpConnectInfo,
     /// Time since the connect
     pub connected_for: std::time::Duration,
@@ -90,9 +95,9 @@ impl TargetInfo {
     }
 }
 
-/// Where the description of the target comes from
+/// Where the A2L file comes from
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum DescriptionSource {
+pub enum A2lSource {
     /// A2L file uploaded from the target
     Uploaded,
     /// A2L file created from the event and segment information of the target and from an ELF file
@@ -108,18 +113,24 @@ pub enum EpkCheck {
     NotChecked,
     /// The A2L file has no EPK
     NoEpkInA2l,
+    /// The EPKs are equal
     Match,
     /// The EPKs differ, the mismatch was accepted
     MismatchAccepted,
 }
 
-/// The description of the target loaded with load_description
+/// The loaded A2L file: where it comes from and what it contains
 #[derive(Debug, Clone)]
-pub struct DescriptionInfo {
+pub struct A2lInfo {
+    /// The A2L file
     pub a2l_path: PathBuf,
-    pub source: DescriptionSource,
+    /// Where the A2L file comes from
+    pub source: A2lSource,
+    /// Result of the comparison with the EPK of the target
     pub epk_check: EpkCheck,
+    /// Number of events
     pub events: usize,
+    /// Number of calibration segments
     pub segments: usize,
     /// Number of measurable objects
     pub measurements: usize,
@@ -127,13 +138,13 @@ pub struct DescriptionInfo {
     pub parameters: usize,
 }
 
-impl std::fmt::Display for DescriptionInfo {
+impl std::fmt::Display for A2lInfo {
     /// One line: "hello_xcp.a2l (uploaded), 3 events, 2 calibration segments, 12 signals, 3 parameters"
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let source = match self.source {
-            DescriptionSource::Uploaded => "uploaded from the target",
-            DescriptionSource::Created => "created",
-            DescriptionSource::Loaded => "loaded from file",
+            A2lSource::Uploaded => "uploaded from the target",
+            A2lSource::Created => "created",
+            A2lSource::Loaded => "loaded from file",
         };
         write!(
             f,
@@ -154,16 +165,57 @@ impl std::fmt::Display for DescriptionInfo {
 /// Value of a calibration parameter, in the encoding of its A2L type
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParameterValue {
+    /// Signed integer
     Signed(i64),
+    /// Unsigned integer
     Unsigned(u64),
+    /// Floating point number
     Float(f64),
 }
+
+impl ParameterValue {
+    /// The value as a floating point number, a 64 bit integer above 2^53 loses its low bits
+    pub fn as_f64(self) -> f64 {
+        match self {
+            ParameterValue::Signed(value) => value as f64,
+            ParameterValue::Unsigned(value) => value as f64,
+            ParameterValue::Float(value) => value,
+        }
+    }
+}
+
+impl std::fmt::Display for ParameterValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            ParameterValue::Signed(value) => write!(f, "{}", value),
+            ParameterValue::Unsigned(value) => write!(f, "{}", value),
+            ParameterValue::Float(value) => write!(f, "{}", value),
+        }
+    }
+}
+
+// A number of any type is a parameter value
+macro_rules! parameter_value_from {
+    ($variant:ident, $target:ty, $($source:ty),+) => {
+        $(impl From<$source> for ParameterValue {
+            fn from(value: $source) -> ParameterValue {
+                ParameterValue::$variant(value as $target)
+            }
+        })+
+    };
+}
+parameter_value_from!(Signed, i64, i8, i16, i32, i64);
+parameter_value_from!(Unsigned, u64, u8, u16, u32, u64);
+parameter_value_from!(Float, f64, f32, f64);
 
 /// A calibration parameter with its current value
 #[derive(Debug, Clone)]
 pub struct ParameterInfo {
+    /// Name in the A2L file
     pub name: String,
+    /// XCP address
     pub addr: A2lAddr,
+    /// Encoding of the A2L type
     pub encoding: A2lTypeEncoding,
     /// Size in bytes
     pub size: usize,
@@ -198,10 +250,15 @@ pub struct MeasurementOptions {
 pub struct MeasurementSummary {
     /// Duration from start to stop in us
     pub elapsed_us: u128,
+    /// Number of complete samples received
     pub event_count: usize,
+    /// Payload bytes of these samples
     pub byte_count: usize,
+    /// Number of DAQ packets received
     pub packet_count: usize,
+    /// Number of DAQ packets lost, from the gaps of the transport layer counter
     pub lost_count: usize,
+    /// Number of incomplete samples dropped, of DAQ lists with more than one ODT
     pub dropped_count: usize,
 }
 
@@ -235,7 +292,7 @@ impl MeasurementSummary {
 
 // Create the writers for the measurement data output, without an output file the data is printed to the console if enabled
 // contexts are the known contexts and trace_signals the signals added to the measurement for a Perfetto trace (see add_trace_signals)
-fn create_daq_writers(options: &MeasurementOptions, ecu_name: &str, contexts: &[String], trace_signals: &[String]) -> Result<Vec<Box<dyn DaqWriter>>, Box<dyn Error>> {
+fn create_daq_writers(options: &MeasurementOptions, ecu_name: &str, contexts: &[String], trace_signals: &[String]) -> crate::Result<Vec<Box<dyn DaqWriter>>> {
     let mut writers: Vec<Box<dyn DaqWriter>> = Vec::new();
     if !options.csv.is_empty() {
         let writer = CsvWriter::create(&options.csv).map_err(|e| format!("Failed to create CSV file '{}': {}", options.csv, e))?;
@@ -303,11 +360,14 @@ fn add_trace_signals(xcp_client: &XcpClient, trace_auto: &str, mut list: Vec<Str
 //------------------------------------------------------------------------
 // Session
 
+// Text handler of connect: the default of the trait logs the texts
+struct ServTextLog;
+impl XcpTextDecoder for ServTextLog {}
+
 /// A session with an XCP server
 pub struct Session {
-    protocol: &'static str,
+    protocol: TransportProtocol,
     dest_addr: SocketAddr,
-    baud_rate: u32,
 
     xcp_client: XcpClient,
 
@@ -321,7 +381,7 @@ pub struct Session {
     // EPK reported by the target, empty when offline or unsupported
     ecu_epk: String,
 
-    // A2L file, set by load_description
+    // A2L file, set by load_a2l_with
     a2l_path: PathBuf,
     // Calibration segment relative addressing mode
     segment_relative: bool,
@@ -331,21 +391,20 @@ pub struct Session {
 
     // Time of the connect
     connected_at: Option<std::time::Instant>,
-    // The loaded description, set by load_description
-    description: Option<DescriptionInfo>,
-    // Result of the EPK check of load_description
+    // The loaded A2L file, set by load_a2l_with
+    a2l_info: Option<A2lInfo>,
+    // Result of the EPK check of load_a2l_with
     epk_check: EpkCheck,
 }
 
 impl Session {
     /// Create a session, not connected
-    /// protocol is "TCP", "UDP" or "SxI"
-    pub fn new(protocol: &'static str, dest_addr: SocketAddr, bind_addr: SocketAddr, baud_rate: u32) -> Session {
+    /// The UDP socket is bound to any local address and port, see set_bind_addr
+    pub fn new(protocol: TransportProtocol, dest_addr: SocketAddr) -> Session {
         Session {
             protocol,
             dest_addr,
-            baud_rate,
-            xcp_client: XcpClient::new(protocol, dest_addr, bind_addr, baud_rate),
+            xcp_client: XcpClient::new(protocol, dest_addr, SocketAddr::from(([0, 0, 0, 0], 0))),
             daq_decoder: None,
             ecu_name: String::new(),
             a2l_name: String::new(),
@@ -354,9 +413,14 @@ impl Session {
             segment_relative: false,
             measurement_start: None,
             connected_at: None,
-            description: None,
+            a2l_info: None,
             epk_check: EpkCheck::NotChecked,
         }
+    }
+
+    /// Set the local address of the UDP socket, before the connect
+    pub fn set_bind_addr(&mut self, bind_addr: SocketAddr) {
+        self.xcp_client.set_bind_addr(bind_addr);
     }
 
     /// The target of the session: name, address, EPK and XCP information, valid when connected
@@ -371,9 +435,15 @@ impl Session {
         }
     }
 
-    /// The description of the target, None before load_description succeeded
-    pub fn description(&self) -> Option<&DescriptionInfo> {
-        self.description.as_ref()
+    /// The loaded A2L file, None before load_a2l_with succeeded
+    pub fn a2l_info(&self) -> Option<&A2lInfo> {
+        self.a2l_info.as_ref()
+    }
+
+    /// The registry of the loaded A2L file with its events, calibration segments and instances, None before an A2L file is loaded
+    /// The members of a struct are instances of their own, with names like params.counter_max
+    pub fn registry(&self) -> Option<&xcp_registry::Registry> {
+        self.xcp_client.get_registry()
     }
 
     /// Check that the XCP server still responds (GET_STATUS)
@@ -391,11 +461,12 @@ impl Session {
         &self.ecu_epk
     }
 
-    /// The A2L file used, valid after load_description
+    /// The A2L file used, valid after load_a2l_with
     pub fn a2l_path(&self) -> &std::path::Path {
         &self.a2l_path
     }
 
+    /// True if the session is connected to the XCP server
     pub fn is_connected(&mut self) -> bool {
         self.xcp_client.is_connected()
     }
@@ -404,8 +475,13 @@ impl Session {
     // Connect, disconnect
 
     /// Connect to the XCP server and read the target identification: ECU name, A2L name and EPK
-    /// text_decoder gets the SERV_TEXT messages of the target
-    pub async fn connect<T>(&mut self, connect_mode: u8, text_decoder: T) -> Result<(), Box<dyn Error>>
+    /// The texts the target sends (SERV_TEXT) are logged at info level
+    pub async fn connect(&mut self) -> crate::Result<()> {
+        self.connect_with(0, ServTextLog).await
+    }
+
+    /// Connect with an XCP connect mode other than 0 (normal) or with a handler for the texts the target sends (SERV_TEXT)
+    pub async fn connect_with<T>(&mut self, connect_mode: u8, text_decoder: T) -> crate::Result<()>
     where
         T: XcpTextDecoder + Send + 'static,
     {
@@ -419,7 +495,6 @@ impl Session {
                 info!("Connected to XCP server at {}", self.dest_addr);
             }
             Err(e) => {
-                error!("Failed to connect to XCP server at {}, Error: {}", self.dest_addr, e);
                 return Err(format!("Failed to connect to XCP server: {}", e).into());
             }
         }
@@ -427,7 +502,7 @@ impl Session {
         self.xcp_client.log_connect_info();
         // Address granularity != 1 and motorola format not supported
         if (self.xcp_client.comm_mode_basic() & 0x07) != 0 {
-            return Err(unsupported_server("support only address granularity 1 and intel byte order"));
+            return Err(unsupported_server("support only address granularity 1 and intel byte order").into());
         }
 
         info!("Reading target ECU information via XCP GET_ID commands:");
@@ -481,7 +556,7 @@ impl Session {
     }
 
     /// Disconnect from the XCP server, does nothing if not connected
-    pub async fn disconnect(&mut self) -> Result<(), Box<dyn Error>> {
+    pub async fn disconnect(&mut self) -> crate::Result<()> {
         if self.xcp_client.is_connected() {
             self.xcp_client.disconnect().await?;
             info!("XCP Disconnected");
@@ -498,7 +573,7 @@ impl Session {
     }
 
     /// A calibration parameter by name, with its current value uploaded from the target if connected
-    pub async fn read_parameter(&mut self, name: &str) -> Result<ParameterInfo, Box<dyn Error>> {
+    pub async fn read_parameter(&mut self, name: &str) -> crate::Result<ParameterInfo> {
         let h: XcpCalibrationObjectHandle = self.xcp_client.create_calibration_object(name).await?;
         let connected = self.xcp_client.is_connected();
         let (name, addr, encoding, size, limits) = {
@@ -538,12 +613,15 @@ impl Session {
 
     /// Upload the current value of a measurement or calibration object from the target (polling)
     /// Returns the physical values of all elements and the unit
-    pub async fn read_value(&mut self, name: &str) -> Result<(Vec<A2lValue>, String), Box<dyn Error>> {
-        self.xcp_client.upload_value(name).await
+    pub async fn read_value(&mut self, name: &str) -> crate::Result<(Vec<A2lValue>, String)> {
+        Ok(self.xcp_client.upload_value(name).await?)
     }
 
     /// Set a calibration parameter to a value
-    pub async fn write_parameter(&mut self, name: &str, value: f64) -> Result<(), Box<dyn Error>> {
+    /// value is a number of any type or a ParameterValue. An integer is written exactly to an integer parameter of the same
+    /// signedness, everything else is converted as a floating point number. A value outside the limits of the A2L file is an error
+    pub async fn write_parameter(&mut self, name: &str, value: impl Into<ParameterValue>) -> crate::Result<()> {
+        let value = value.into();
         info!("Setting calibration variable '{}' to {}", name, value);
 
         // Create calibration object
@@ -554,17 +632,20 @@ impl Session {
             .map_err(|e| format!("Failed to create calibration object for '{}': {}", name, e))?;
 
         // Set the value
-        self.xcp_client
-            .set_value_f64(handle, value)
-            .await
-            .map_err(|e| format!("Failed to set value for '{}': {}", name, e))?;
+        let encoding = self.xcp_client.get_calibration_object(handle).get_a2l_type().encoding;
+        let result = match (value, encoding) {
+            (ParameterValue::Unsigned(value), A2lTypeEncoding::Unsigned) => self.xcp_client.set_value_u64(handle, value).await,
+            (ParameterValue::Signed(value), A2lTypeEncoding::Signed) => self.xcp_client.set_value_i64(handle, value).await,
+            _ => self.xcp_client.set_value_f64(handle, value.as_f64()).await,
+        };
+        result.map_err(|e| format!("Failed to set value for '{}': {}", name, e))?;
 
         info!("Successfully set '{}' = {}", name, value);
         Ok(())
     }
 
     // Path of the file for calibration segment data, built from the ECU name if no file name is given
-    fn parameter_file_path(&mut self, filename: &str) -> Result<PathBuf, Box<dyn Error>> {
+    fn parameter_file_path(&mut self, filename: &str) -> crate::Result<PathBuf> {
         let path = if filename.is_empty() {
             // No filename given, build HEX file path from ECU name
             // The extension is appended as text, the name may contain dots
@@ -573,7 +654,7 @@ impl Session {
             std::path::Path::new(filename).to_path_buf()
         };
         if !self.xcp_client.is_connected() {
-            return Err("XCP client not connected, cannot upload or download calibration segment data".into());
+            return Err(crate::Error::NotConnected);
         }
         Ok(path)
     }
@@ -581,7 +662,7 @@ impl Session {
     /// Upload the working page data of all calibration segments from the target and store it into a file (.hex or .bin)
     /// (Note: In XCP, Upload means from target to file, Download means from file to target)
     /// Returns the number of segments
-    pub async fn upload_parameters(&mut self, filename: &str) -> Result<usize, Box<dyn Error>> {
+    pub async fn upload_parameters(&mut self, filename: &str) -> crate::Result<usize> {
         let path = self.parameter_file_path(filename)?;
         // The context list of the target is the enum conversion table conv.contexts in the A2L file
         let contexts = std::fs::read_to_string(&self.a2l_path)
@@ -591,14 +672,14 @@ impl Session {
         if !contexts.is_empty() {
             info!("{} contexts found in A2L file {}", contexts.len(), self.a2l_path.display());
         }
-        self.xcp_client.save_calibration_segments_to_file(&path, &contexts).await
+        Ok(self.xcp_client.save_calibration_segments_to_file(&path, &contexts).await?)
     }
 
     /// Download the working page data of all calibration segments from a file (.hex or .bin) to the target
     /// Returns the number of segments which were in the file
-    pub async fn download_parameters(&mut self, filename: &str) -> Result<usize, Box<dyn Error>> {
+    pub async fn download_parameters(&mut self, filename: &str) -> crate::Result<usize> {
         let path = self.parameter_file_path(filename)?;
-        self.xcp_client.load_calibration_segments_from_file(&path).await
+        Ok(self.xcp_client.load_calibration_segments_from_file(&path).await?)
     }
 
     //------------------------------------------------------------------------
@@ -619,25 +700,23 @@ impl Session {
         self.xcp_client.describe_measurement(name)
     }
 
-    /// Start a measurement
-    /// measurement_list is a list of names or, with one element, a regular expression
-    /// Returns false if there is nothing to measure, the measurement is not started then
-    pub async fn start_measurement(&mut self, measurement_list: Vec<String>, options: &MeasurementOptions) -> Result<bool, Box<dyn Error>> {
-        // Create list of measurement variable names
-        let list = if measurement_list.len() == 1 {
-            // Regular expression
-            self.xcp_client.find_measurements(measurement_list[0].as_str())
-        } else {
-            // Just a list of names
-            measurement_list
-        };
-        self.start_measurement_of(list, options, Vec::new()).await
+    /// Start a measurement of the signals with the given names, without output files
+    /// Returns the store which gets the measured values: the last value of each signal and the statistics of a time window
+    /// A name which is not a signal of the A2L file is an error
+    pub async fn start_measurement(&mut self, names: &[impl AsRef<str>]) -> crate::Result<ValueStore> {
+        let list: Vec<String> = names.iter().map(|name| name.as_ref().to_string()).collect();
+        if let Some(name) = list.iter().find(|name| self.xcp_client.measurement_info(name).is_none()) {
+            return Err(crate::Error::UnknownName(name.clone()));
+        }
+        let values = ValueStore::new();
+        self.start_measurement_with(list, &MeasurementOptions::default(), vec![Box::new(values.writer())]).await?;
+        Ok(values)
     }
 
-    /// Start a measurement of the signals with the given names
-    /// The measurement data goes to the outputs given with options and to the additional writers
-    /// Returns false if there is nothing to measure, the measurement is not started then
-    pub async fn start_measurement_of(&mut self, list: Vec<String>, options: &MeasurementOptions, writers: Vec<Box<dyn DaqWriter>>) -> Result<bool, Box<dyn Error>> {
+    /// Start a measurement of the signals with the given names, with output files, console output and own writers
+    /// Names which are not signals of the A2L file are skipped, it is an error if nothing is left to measure
+    /// writers get the measurement data in addition to the outputs of the options
+    pub async fn start_measurement_with(&mut self, list: Vec<String>, options: &MeasurementOptions, writers: Vec<Box<dyn DaqWriter>>) -> crate::Result<()> {
         // Trace signals for a Perfetto trace
         let (list, contexts, trace_signals) = if options.perfetto.is_empty() {
             (list, Vec::new(), Vec::new())
@@ -645,8 +724,7 @@ impl Session {
             add_trace_signals(&self.xcp_client, &options.trace_auto, list)
         };
         if list.is_empty() {
-            warn!("No measurement variables found");
-            return Ok(false);
+            return Err(crate::Error::NothingToMeasure);
         }
 
         // Create measurement objects for all names in the list
@@ -659,8 +737,7 @@ impl Session {
             }
         }
         if self.xcp_client.measurement_object_count() == 0 {
-            warn!("None of the measurement variables can be measured");
-            return Ok(false);
+            return Err(crate::Error::NothingToMeasure);
         }
 
         // Measurement data output
@@ -686,9 +763,9 @@ impl Session {
             if let Some(daq_decoder) = &self.daq_decoder {
                 daq_decoder.lock().set_writers(Vec::new());
             }
-            return Err(e);
+            return Err(e.into());
         }
-        Ok(true)
+        Ok(())
     }
 
     /// A measurement is running
@@ -725,18 +802,49 @@ impl Session {
         }
     }
 
-    /// The DAQ decoder with the counters of the running measurement (events, bytes, lost packets)
-    pub fn daq_decoder(&mut self) -> Option<Arc<Mutex<dyn XcpDaqDecoder>>> {
-        self.xcp_client.get_daq_decoder()
-    }
-
     /// Stop the measurement, complete the output files
     /// Returns the statistics of the measurement
     /// The output files are completed also when the stop command fails
-    pub async fn stop_measurement(&mut self) -> Result<Option<MeasurementSummary>, Box<dyn Error>> {
+    pub async fn stop_measurement(&mut self) -> crate::Result<Option<MeasurementSummary>> {
         let result = self.xcp_client.stop_measurement().await;
         let elapsed_us = self.measurement_start.take().map(|t| t.elapsed().as_micros()).unwrap_or(0);
         result?;
         Ok(self.measurement_summary(elapsed_us))
+    }
+}
+
+//------------------------------------------------------------------------
+// Tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A number of any type is a parameter value, integers keep their value exactly
+    #[test]
+    fn test_parameter_value() {
+        assert_eq!(ParameterValue::from(512u16), ParameterValue::Unsigned(512));
+        assert_eq!(ParameterValue::from(-5i8), ParameterValue::Signed(-5));
+        assert_eq!(ParameterValue::from(0.5f32), ParameterValue::Float(0.5));
+        assert_eq!(ParameterValue::from(u64::MAX), ParameterValue::Unsigned(u64::MAX));
+
+        assert_eq!(ParameterValue::Unsigned(1024).as_f64(), 1024.0);
+        assert_eq!(ParameterValue::Signed(-3).as_f64(), -3.0);
+        assert_eq!(ParameterValue::Float(0.25).as_f64(), 0.25);
+
+        assert_eq!(ParameterValue::Unsigned(1024).to_string(), "1024");
+        assert_eq!(ParameterValue::Signed(-3).to_string(), "-3");
+        assert_eq!(ParameterValue::Float(0.25).to_string(), "0.25");
+    }
+
+    // A measurement is not started with an unknown name or with nothing to measure, both are errors
+    #[tokio::test]
+    async fn test_start_measurement_errors() {
+        let mut session = Session::new(TransportProtocol::Udp, "127.0.0.1:5555".parse().unwrap());
+        let e = session.start_measurement(&["nosuch"]).await.err().unwrap();
+        assert!(matches!(e, crate::Error::UnknownName(name) if name == "nosuch"));
+        let e = session.start_measurement_with(Vec::new(), &MeasurementOptions::default(), Vec::new()).await.unwrap_err();
+        assert!(matches!(e, crate::Error::NothingToMeasure));
+        assert!(!session.is_measuring());
     }
 }

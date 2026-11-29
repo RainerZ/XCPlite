@@ -11,6 +11,8 @@
 // decide which tool to call and how. The doc comments of the argument struct fields become the argument descriptions.
 
 use std::error::Error;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
@@ -21,10 +23,14 @@ use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_route
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::session::{ConnectRequest, CreateA2lRequest, LIST_LIMIT_DEFAULT, ListRequest, LoadA2lRequest, MeasureRequest, SampleRequest, SessionHandle, TransportProtocol};
+use crate::session::{
+    ConnectRequest, CreateA2lRequest, DefaultEvent, LIST_LIMIT_DEFAULT, ListRequest, LoadA2lRequest, MeasureRequest, SampleRequest, SessionDefaults, SessionHandle,
+    default_file_dir,
+};
+use crate::xcp_client::TransportProtocol;
 
 mod stdio;
-pub use stdio::{McpOutput, protect_stdout};
+use stdio::protect_stdout;
 
 //------------------------------------------------------------------------
 // Tool arguments
@@ -182,7 +188,7 @@ struct LoadParametersArgs {
 
 /// The MCP server of xcpclient, all instances share the one XCP session
 #[derive(Clone)]
-pub struct XcpMcpServer {
+pub(crate) struct XcpMcpServer {
     session: SessionHandle,
     tool_router: ToolRouter<XcpMcpServer>,
 }
@@ -461,12 +467,90 @@ impl XcpMcpServer {
 impl ServerHandler for XcpMcpServer {}
 
 //------------------------------------------------------------------------
-// Serve on stdin and stdout
+// Run the server
 
-/// Run the MCP server on stdin and the given output until the client closes stdin or the process is terminated
-/// (Ctrl-C, SIGTERM), then disconnect from the target
-/// output is the channel for the MCP messages, see protect_stdout
-pub async fn run_stdio<W>(session: SessionHandle, read_only: bool, output: W) -> Result<(), Box<dyn Error>>
+/// Options of the MCP server
+/// The target options are the defaults of the connect tool
+#[derive(Debug, Clone)]
+pub struct McpOptions {
+    /// Address of the target: IP address, IP:port or host name
+    pub dest_addr: String,
+    /// Port, if dest_addr has none
+    pub port: u16,
+    /// None: UDP
+    pub protocol: Option<TransportProtocol>,
+    /// Local address to bind to, with port 0 the system assigns a port
+    pub bind_addr: SocketAddr,
+    /// Mode of the XCP CONNECT command, 0 is the normal mode
+    pub connect_mode: u8,
+    /// A2L file to load instead of an upload from the target, empty: none
+    pub a2l: String,
+    /// ELF file to create the A2L file from, empty: none
+    pub elf: String,
+    /// Event for variables of an ELF file without a fixed event
+    pub default_event: Option<DefaultEvent>,
+    /// Directory for the files the server writes on its own: an uploaded A2L file, XCP_104.aml, an A2L file created from an
+    /// ELF file without a given name. None: the cache directory of the user for xcpclient
+    pub file_dir: Option<PathBuf>,
+    /// Do not offer the tools which change the target
+    pub read_only: bool,
+}
+
+impl Default for McpOptions {
+    fn default() -> Self {
+        McpOptions {
+            dest_addr: "127.0.0.1".to_string(),
+            port: 5555,
+            protocol: None,
+            bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
+            connect_mode: 0,
+            a2l: String::new(),
+            elf: String::new(),
+            default_event: None,
+            file_dir: None,
+            read_only: false,
+        }
+    }
+}
+
+/// Run the MCP server on stdin and stdout until the MCP host closes stdin or the process is terminated (Ctrl-C, SIGTERM),
+/// then disconnect from the target
+///
+/// Call it before anything is printed: stdout is the channel for the MCP messages, it is redirected to stderr for
+/// everything else. logger must write to stderr, it becomes the logger of the application. The warnings and errors logged
+/// while a tool runs are part of its result, independent of log_level.
+///
+/// Exit the process when it returns: the runtime would wait for the blocking read of stdin, which can not be cancelled.
+pub async fn run(options: McpOptions, logger: impl log::Log + 'static, log_level: log::LevelFilter) -> crate::Result<()> {
+    let output = protect_stdout().map_err(|e| format!("Could not redirect stdout for the MCP server mode: {}", e))?;
+    crate::log_capture::CaptureLogger::install(logger, log_level).map_err(|e| format!("Could not install the logger of the MCP server mode: {}", e))?;
+    info!("xcp_client - version {}", env!("CARGO_PKG_VERSION"));
+    debug!("{:#?}", options);
+
+    // Directory for the files the server writes on its own, an absolute path
+    let file_dir = match &options.file_dir {
+        Some(dir) => std::path::absolute(dir).map_err(|e| format!("Directory '{}' for the files of the MCP server: {}", dir.display(), e))?,
+        None => default_file_dir(),
+    };
+    info!("Files of the MCP server are written to {}", file_dir.display());
+
+    let session = SessionHandle::spawn(SessionDefaults {
+        dest_addr: options.dest_addr,
+        port: options.port,
+        protocol: options.protocol,
+        bind_addr: options.bind_addr,
+        connect_mode: options.connect_mode,
+        a2l: options.a2l,
+        elf: options.elf,
+        default_event: options.default_event,
+        file_dir,
+    })?;
+    Ok(run_stdio(session, options.read_only, output).await?)
+}
+
+// Serve on stdin and the given output until the client closes stdin or the process is terminated
+// output is the channel for the MCP messages, see protect_stdout
+async fn run_stdio<W>(session: SessionHandle, read_only: bool, output: W) -> Result<(), Box<dyn Error>>
 where
     W: tokio::io::AsyncWrite + Send + Unpin + 'static,
 {

@@ -2,13 +2,12 @@
 // Module session::description
 // The description of the target: the registry with events, calibration segments, measurement and calibration objects
 //
-// Session::load_description gets it from one of three sources:
+// Session::load_a2l_with gets it from one of three sources:
 //   - Upload of the A2L file from the XCP server
 //   - Creation of an A2L file from the event and segment information of the XCP server and from an ELF file
 //   - A local A2L file, checked against the EPK and the event and segment information of the XCP server, optionally corrected
 
 use std::collections::HashMap;
-use std::error::Error;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
@@ -16,21 +15,22 @@ use std::path::{Path, PathBuf};
 use log::{debug, error, info, trace, warn};
 use xcp_registry::{McA2mlMode, McEvent, Registry};
 
-use super::{DefaultEvent, DescriptionInfo, DescriptionSource, EpkCheck, Session};
+use super::{A2lInfo, A2lSource, DefaultEvent, EpkCheck, Session};
 use crate::a2l_fix;
 use crate::elf_reader::{ElfFilter, ElfReader};
+use crate::xcp_client::provide_aml;
 
 //------------------------------------------------------------------------
-// DescriptionOptions
+// A2lOptions
 
-/// Where the description of the target comes from and how it is created, see the command line options of the same names
+/// Where the A2L file comes from and how it is created, see the command line options of the same names
 #[derive(Debug, Clone)]
-pub struct DescriptionOptions {
+pub struct A2lOptions {
     /// Name of the A2L file, overrides the name from the XCP server
     pub a2l: String,
     /// Directory for an A2L file which is uploaded or created under the name of the target (a2l not given), empty: the current directory
     /// In a directory given here, an existing file is replaced. In the current directory, an existing file with the name of the
-    /// target is not overwritten by an upload, the upload goes to <name>_upload.a2l
+    /// target is not overwritten by an upload, the upload goes to `<name>_upload.a2l`
     pub a2l_dir: String,
     /// Upload the A2L file from the XCP server
     pub upload_a2l: bool,
@@ -58,13 +58,13 @@ pub struct DescriptionOptions {
     pub elf_skip_no_metadata: bool,
     /// Event for variables without a fixed event
     pub default_event: Option<DefaultEvent>,
-    /// Verbosity of the ELF reader
+    /// Verbosity of the ELF reader: 0 prints nothing, 1 to 5 print the analysis of the ELF file to stdout
     pub verbose: usize,
 }
 
-impl Default for DescriptionOptions {
+impl Default for A2lOptions {
     fn default() -> Self {
-        DescriptionOptions {
+        A2lOptions {
             a2l: String::new(),
             a2l_dir: String::new(),
             upload_a2l: false,
@@ -116,14 +116,22 @@ fn upload_a2l_path(a2l_path: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
 //------------------------------------------------------------------------
 // Session
 
+// EPK mismatch in upload_a2l, load_a2l and create_a2l: an error
+fn epk_mismatch_is_error(file_epk: &str, target_epk: &str) -> crate::Result<()> {
+    Err(crate::Error::EpkMismatch {
+        file: file_epk.to_string(),
+        target: target_epk.to_string(),
+    })
+}
+
 impl Session {
     /// Load the description of the target into the XCP client: upload the A2L file, create it or load it from a file
     /// Works connected and, for the creation from an ELF file and the load from a file, not connected
     /// confirm_epk_mismatch is called with the EPK of the file and the EPK of the target, when the EPK of a loaded A2L file or of
     /// the ELF file an A2L file is created from differs from the EPK of the target, an error aborts
-    pub async fn load_description<F>(&mut self, options: &DescriptionOptions, confirm_epk_mismatch: F) -> Result<(), Box<dyn Error>>
+    pub async fn load_a2l_with<F>(&mut self, options: &A2lOptions, confirm_epk_mismatch: F) -> crate::Result<()>
     where
-        F: Fn(&str, &str) -> Result<(), Box<dyn Error>>,
+        F: Fn(&str, &str) -> crate::Result<()>,
     {
         let (reg, source, mut default_event_id) = self.build_description(options, &confirm_epk_mismatch).await?;
 
@@ -141,7 +149,7 @@ impl Session {
         // Assign the new registry to xcp_client
         let (events, segments) = (reg.event_list.len(), reg.cal_seg_list.len());
         self.xcp_client.set_registry(reg);
-        self.description = Some(DescriptionInfo {
+        self.a2l_info = Some(A2lInfo {
             a2l_path: self.a2l_path.clone(),
             source,
             epk_check: self.epk_check,
@@ -159,13 +167,59 @@ impl Session {
         Ok(())
     }
 
+    /// Upload the A2L file from the target and load it
+    /// The file is written to the working directory under the name of the target. A file of this name which is already there
+    /// is kept, the upload goes to `<name>_upload.a2l` then
+    pub async fn upload_a2l(&mut self) -> crate::Result<()> {
+        if !self.xcp_client.is_connected() {
+            return Err(crate::Error::NotConnected);
+        }
+        let options = A2lOptions {
+            upload_a2l: true,
+            ..Default::default()
+        };
+        self.load_a2l_with(&options, epk_mismatch_is_error).await
+    }
+
+    /// Load an A2L file
+    /// Connected, the file is checked against the target: another EPK is an error, other event ids or calibration segment
+    /// numbers are logged as warnings
+    pub async fn load_a2l(&mut self, a2l_file: impl AsRef<Path>) -> crate::Result<()> {
+        let options = A2lOptions {
+            a2l: a2l_file.as_ref().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        self.load_a2l_with(&options, epk_mismatch_is_error).await
+    }
+
+    /// Create an A2L file from an ELF file and load it
+    /// Connected, the events and calibration segments come from the target, the A2L file gets the name of the target, and an
+    /// EPK of the ELF file which differs from the EPK of the target is an error. Not connected, it gets the name of the ELF file
+    /// The A2L file is written to the working directory
+    pub async fn create_a2l(&mut self, elf_file: impl AsRef<Path>) -> crate::Result<()> {
+        let elf_file = elf_file.as_ref();
+        // Without a target there is no name for the A2L file
+        let a2l = if self.a2l_name.is_empty() && self.ecu_name.is_empty() {
+            elf_file.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let options = A2lOptions {
+            a2l,
+            elf: elf_file.to_string_lossy().into_owned(),
+            create_a2l: true,
+            ..Default::default()
+        };
+        self.load_a2l_with(&options, epk_mismatch_is_error).await
+    }
+
     /// Create an A2L file without using it as the description of this session: from an ELF file, with the event and segment
     /// information of the target if connected, offline if not
-    /// options are those of load_description which create an A2L file (elf, create_a2l, create_a2l_template)
+    /// options are those of load_a2l_with which create an A2L file (elf, create_a2l, create_a2l_template)
     /// Returns what was written. The description loaded into the session is not changed
-    pub async fn create_a2l_file<F>(&mut self, options: &DescriptionOptions, confirm_epk_mismatch: F) -> Result<DescriptionInfo, Box<dyn Error>>
+    pub async fn create_a2l_file<F>(&mut self, options: &A2lOptions, confirm_epk_mismatch: F) -> crate::Result<A2lInfo>
     where
-        F: Fn(&str, &str) -> Result<(), Box<dyn Error>>,
+        F: Fn(&str, &str) -> crate::Result<()>,
     {
         if options.upload_a2l || !(options.create_a2l || options.create_a2l_template) {
             return Err("create_a2l_file: no A2L file to create".into());
@@ -178,7 +232,7 @@ impl Session {
 
         let (reg, source, _) = result?;
         let (measurements, parameters) = crate::xcp_client::XcpClient::count_objects(&reg);
-        Ok(DescriptionInfo {
+        Ok(A2lInfo {
             a2l_path: created.0,
             source,
             epk_check: created.1,
@@ -192,9 +246,9 @@ impl Session {
     // Build the registry with the description of the target: upload the A2L file, create it or load it from a file
     // Returns the registry, where it comes from and the default event id, if it was resolved for the creation
     // Sets a2l_path, segment_relative and epk_check
-    async fn build_description<F>(&mut self, options: &DescriptionOptions, confirm_epk_mismatch: &F) -> Result<(Registry, DescriptionSource, Option<u16>), Box<dyn Error>>
+    async fn build_description<F>(&mut self, options: &A2lOptions, confirm_epk_mismatch: &F) -> crate::Result<(Registry, A2lSource, Option<u16>)>
     where
-        F: Fn(&str, &str) -> Result<(), Box<dyn Error>>,
+        F: Fn(&str, &str) -> crate::Result<()>,
     {
         // Default event id, resolved from the default event once the registry event list is complete
         let mut default_event_id: Option<u16> = None;
@@ -245,8 +299,8 @@ impl Session {
         // Upload A2L
         // From XCP server and load it into the registry
         if options.upload_a2l {
-            self.upload_a2l(&mut reg, a2l_name_from_target, options.a2l_dir.is_empty()).await?;
-            source = DescriptionSource::Uploaded;
+            self.upload_a2l_into(&mut reg, a2l_name_from_target, options.a2l_dir.is_empty()).await?;
+            source = A2lSource::Uploaded;
         }
         //
         //----------------------------------------------------------------
@@ -254,15 +308,15 @@ impl Session {
         // If an ELF file is available, create an A2L file from the XCP server information and the ELF file
         // If option create_a2l is specified and no ELF file, create a A2L template from XCP server information
         else if create_a2l {
-            default_event_id = self.create_a2l(&mut reg, options, confirm_epk_mismatch).await?;
-            source = DescriptionSource::Created;
+            default_event_id = self.create_a2l_into(&mut reg, options, confirm_epk_mismatch).await?;
+            source = A2lSource::Created;
         }
         //----------------------------------------------------------------
         // Load A2L from local file
         // If not upload or create option load A2L from specified file into reg
         else {
-            self.load_a2l(&mut reg, options, confirm_epk_mismatch).await?;
-            source = DescriptionSource::Loaded;
+            self.load_a2l_into(&mut reg, options, confirm_epk_mismatch).await?;
+            source = A2lSource::Loaded;
         }
 
         Ok((reg, source, default_event_id))
@@ -271,7 +325,7 @@ impl Session {
     //------------------------------------------------------------------------
     // Upload the A2L file from the XCP server and load it into the registry
 
-    async fn upload_a2l(&mut self, reg: &mut Registry, a2l_name_from_target: bool, options_a2l_dir_is_empty: bool) -> Result<(), Box<dyn Error>> {
+    async fn upload_a2l_into(&mut self, reg: &mut Registry, a2l_name_from_target: bool, options_a2l_dir_is_empty: bool) -> crate::Result<()> {
         // Don't overwrite an existing A2L file with the name of the target, it may be the file of an XCP demo running in the same directory
         // A file name the user has given is used as it is, and in a directory of its own (a2l_dir) the last upload is replaced
         if a2l_name_from_target && options_a2l_dir_is_empty {
@@ -294,8 +348,7 @@ impl Session {
         // Upload A2L file
         let res = self.xcp_client.upload_a2l_into_registry(&self.a2l_path, reg).await;
         if let Err(e) = res {
-            error!("A2L upload failed, Error: {}", e);
-            return Err("A2L upload failed".into());
+            return Err(format!("A2L upload failed: {}", e).into());
         }
         Ok(())
     }
@@ -307,9 +360,9 @@ impl Session {
     // Addressing scheme may be XCPLITE__ACSDD or XCPLITE__CASDD depending on the target configuration
     // Returns the default event id, if it was resolved for the registration of the variables
 
-    async fn create_a2l<F>(&mut self, reg: &mut Registry, options: &DescriptionOptions, confirm_epk_mismatch: &F) -> Result<Option<u16>, Box<dyn Error>>
+    async fn create_a2l_into<F>(&mut self, reg: &mut Registry, options: &A2lOptions, confirm_epk_mismatch: &F) -> crate::Result<Option<u16>>
     where
-        F: Fn(&str, &str) -> Result<(), Box<dyn Error>>,
+        F: Fn(&str, &str) -> crate::Result<()>,
     {
         let elf_filename = &options.elf;
         let upload_elf = options.upload_elf;
@@ -334,21 +387,12 @@ impl Session {
         };
         info!("Generate A2L file {} with {} ", self.a2l_path.display(), mode);
 
-        // Set registry XCP transport layer information for A2L file
-        // TCP or UDP: set IP address and port number
-        if self.protocol == "TCP" || self.protocol == "UDP" {
-            let addr = self.dest_addr.ip();
-            let ipv4_addr = match addr {
-                std::net::IpAddr::V4(v4) => v4,
-                std::net::IpAddr::V6(_) => Ipv4Addr::new(127, 0, 0, 1),
-            };
-            let port: u16 = self.dest_addr.port();
-            reg.set_xcp_eth_params(self.protocol, ipv4_addr, port);
-        }
-        // SxI protocol: set baud rate
-        else if self.protocol == "SxI" {
-            reg.set_xcp_sxi_params(self.baud_rate);
-        }
+        // Set registry XCP transport layer information for A2L file: IP address and port number
+        let ipv4_addr = match self.dest_addr.ip() {
+            std::net::IpAddr::V4(v4) => v4,
+            std::net::IpAddr::V6(_) => Ipv4Addr::new(127, 0, 0, 1),
+        };
+        reg.set_xcp_eth_params(self.protocol.as_str(), ipv4_addr, self.dest_addr.port());
 
         // If there is an ECU online, get event and segment information via XCP
         if self.xcp_client.is_connected() {
@@ -362,14 +406,12 @@ impl Session {
             // Upload ELF file
             if upload_elf {
                 if elf_filename.is_empty() {
-                    error!("ELF file name must be specified with --elf when using --upload-elf");
                     return Err("ELF file name not specified".into());
                 }
                 info!("Upload ELF file: {}", elf_filename);
                 let res = self.xcp_client.upload_elf_file(elf_filename).await;
                 if let Err(e) = res {
-                    error!("ELF upload failed, Error: {}", e);
-                    return Err("ELF upload failed".into());
+                    return Err(format!("ELF upload failed: {}", e).into());
                 }
             }
 
@@ -425,7 +467,7 @@ impl Session {
                     warn!("ELF file {} has no EPK, cannot verify it matches the target", elf_filename);
                     self.epk_check = EpkCheck::NoEpkInA2l;
                 } else if elf_epk != self.ecu_epk {
-                    error!(
+                    warn!(
                         "EPK mismatch: ELF file '{}' has EPK '{}', target reports EPK '{}'. Addresses may be wrong.",
                         elf_filename, elf_epk, self.ecu_epk
                     );
@@ -474,6 +516,10 @@ impl Session {
                 self.ecu_name = "project_name".into();
             }
             let title_info = format!("Created by xcp_client with {} - {}", mode, chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"));
+            // The file includes XCP_104.aml, if the A2ML description is not embedded. Before the write: the registry checks the written file
+            if !options.embed_aml {
+                provide_aml(&self.a2l_path);
+            }
             reg.write_a2l(
                 &self.a2l_path,
                 title_info.as_str(),
@@ -499,9 +545,9 @@ impl Session {
     // Check the EPK and the event and calibration segment information against the XCP server
     // If fix_a2l is specified, correct the A2L file with the XCP server information, otherwise just warn about differences
 
-    async fn load_a2l<F>(&mut self, reg: &mut Registry, options: &DescriptionOptions, confirm_epk_mismatch: &F) -> Result<(), Box<dyn Error>>
+    async fn load_a2l_into<F>(&mut self, reg: &mut Registry, options: &A2lOptions, confirm_epk_mismatch: &F) -> crate::Result<()>
     where
-        F: Fn(&str, &str) -> Result<(), Box<dyn Error>>,
+        F: Fn(&str, &str) -> crate::Result<()>,
     {
         info!("===============================================================");
         info!("Load A2L file: {}", self.a2l_path.display());
@@ -519,7 +565,7 @@ impl Session {
                 warn!("A2L file {} has no EPK, cannot verify it matches the target", self.a2l_path.display());
                 self.epk_check = EpkCheck::NoEpkInA2l;
             } else if a2l_epk != self.ecu_epk {
-                error!(
+                warn!(
                     "EPK mismatch: A2L file '{}' has EPK '{}', target reports EPK '{}'. Addresses may be wrong.",
                     self.a2l_path.display(),
                     a2l_epk,
@@ -638,7 +684,7 @@ impl Session {
                 info!("Event ids and calibration segment numbers of A2L file {} match the target", self.a2l_path.display());
             } else {
                 let tl_params = match self.dest_addr.ip() {
-                    std::net::IpAddr::V4(addr) if self.protocol == "TCP" || self.protocol == "UDP" => Some((self.protocol, addr, self.dest_addr.port())),
+                    std::net::IpAddr::V4(addr) => Some((self.protocol.as_str(), addr, self.dest_addr.port())),
                     _ => None,
                 };
                 a2l_fix::rewrite_a2l_file(&self.a2l_path, &event_mapping, &seg_mapping, tl_params, options.embed_aml)
@@ -696,6 +742,34 @@ mod tests {
         // The upload is written to the other file, the existing file keeps its content
         std::fs::write(&upload_path, "uploaded").unwrap();
         assert_eq!(std::fs::read_to_string(&a2l_path).unwrap(), "ASAP2_VERSION 1 71");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // load_a2l works without a connection, a file which does not exist is an error
+    #[tokio::test]
+    async fn test_load_a2l() {
+        let dir = std::env::temp_dir().join(format!("xcpclient-test-load-a2l-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a2l_path = dir.join("test.a2l");
+        let mut reg = Registry::new();
+        reg.application.set_info("test", "-", 0);
+        reg.event_list.add_event(McEvent::new("mainloop", 0, 0, 0)).unwrap();
+        reg.write_a2l(&a2l_path, "test", "test", "", "test", "XCPLITE__ACSDD", false).unwrap();
+
+        let mut session = Session::new(crate::xcp_client::TransportProtocol::Udp, "127.0.0.1:5555".parse().unwrap());
+        assert!(session.a2l_info().is_none());
+        assert!(session.registry().is_none());
+        session.load_a2l(&a2l_path).await.unwrap();
+        let info = session.a2l_info().unwrap();
+        assert_eq!((info.source, info.events, info.epk_check), (A2lSource::Loaded, 1, EpkCheck::NotChecked));
+        assert_eq!(session.a2l_path(), a2l_path);
+        // The content of the A2L file is in the registry of the session
+        assert_eq!(session.registry().unwrap().event_list.into_iter().map(|e| e.get_name()).collect::<Vec<_>>(), ["mainloop"]);
+
+        assert!(session.load_a2l(dir.join("missing.a2l")).await.is_err());
+        // An upload needs a connection
+        assert!(matches!(session.upload_a2l().await, Err(crate::Error::NotConnected)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

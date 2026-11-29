@@ -22,8 +22,7 @@ use figment::{
     providers::{Format, Toml},
 };
 
-use xcpclient::session::{DefaultEvent, DescriptionOptions, MeasurementOptions, ParameterValue, Session, parse_dest_addr};
-use xcpclient::xcp_client::{A2lTypeEncoding, XcpTextDecoder};
+use xcpclient::{A2lOptions, A2lTypeEncoding, DefaultEvent, MeasurementOptions, ParameterValue, Session, TransportProtocol, XcpTextDecoder, parse_dest_addr};
 
 mod xcp_test_executor;
 use xcp_test_executor::test_executor;
@@ -91,11 +90,6 @@ struct Args {
     #[arg(long, default_value = "0.0.0.0", value_name = "ADDR", help_heading = "Connection")]
     bind_addr: String,
 
-    // --baud-rate
-    /// Baud rate for XCP communication (only applicable for certain protocols)
-    #[arg(long, default_value_t = 115200, help_heading = "Connection")]
-    baud_rate: u32,
-
     // --tcp
     /// Use TCP for XCP communication
     #[arg(long, default_value_t = false, help_heading = "Connection")]
@@ -105,11 +99,6 @@ struct Args {
     /// Use UDP for XCP communication
     #[arg(long, default_value_t = false, help_heading = "Connection")]
     udp: bool,
-
-    // --sxi
-    /// Use SxI for XCP communication
-    #[arg(long, default_value_t = false, help_heading = "Connection")]
-    sxi: bool,
 
     // --connect-mode
     /// XCP connect mode
@@ -433,15 +422,16 @@ impl XcpTextDecoder for ServTextDecoder {
 //  XCP client
 // Runs the steps selected by the command line arguments with a session, see module session
 
-async fn xcp_client(args: Args, protocol: &'static str, dest_addr: std::net::SocketAddr, local_addr: std::net::SocketAddr, baud_rate: u32) -> Result<(), Box<dyn Error>> {
+async fn xcp_client(args: Args, protocol: TransportProtocol, dest_addr: std::net::SocketAddr, local_addr: std::net::SocketAddr) -> Result<(), Box<dyn Error>> {
     // Create the session
-    let mut session = Session::new(protocol, dest_addr, local_addr, baud_rate);
+    let mut session = Session::new(protocol, dest_addr);
+    session.set_bind_addr(local_addr);
     if let Some(event) = &args.default_event {
         info!("Default event {} for variables without a fixed event", event);
     }
 
     // Execute main logic and capture the result
-    let result = xcp_client_steps(&mut session, args, protocol).await;
+    let result = xcp_client_steps(&mut session, args).await;
 
     // Always disconnect, regardless of whether the logic succeeded or failed
     session.disconnect().await?;
@@ -450,7 +440,7 @@ async fn xcp_client(args: Args, protocol: &'static str, dest_addr: std::net::Soc
     result
 }
 
-async fn xcp_client_steps(session: &mut Session, args: Args, protocol: &'static str) -> Result<(), Box<dyn Error>> {
+async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<dyn Error>> {
     // Destructure args
     let Args {
         verbose,
@@ -489,15 +479,14 @@ async fn xcp_client_steps(session: &mut Session, args: Args, protocol: &'static 
     let measurement_duration_ms = time * 1000;
 
     //----------------------------------------------------------------
-    // Connect the XCP on ETH server if required
-    let go_online = !offline && (protocol == "TCP" || protocol == "UDP" || upload_a2l || upload_elf || !measurement_list.is_empty() || !cal_args.is_empty());
-    if go_online {
-        session.connect(connect_mode, ServTextDecoder::new()).await?;
+    // Connect the XCP on ETH server
+    if !offline {
+        session.connect_with(connect_mode, ServTextDecoder::new()).await?;
     }
 
     //----------------------------------------------------------------
     // Upload, create or load the A2L file
-    let description_options = DescriptionOptions {
+    let a2l_options = A2lOptions {
         a2l,
         a2l_dir: String::new(), // the current directory
         upload_a2l,
@@ -516,7 +505,7 @@ async fn xcp_client_steps(session: &mut Session, args: Args, protocol: &'static 
         verbose,
     };
     // An EPK mismatch between the A2L file and the target is confirmed with --yes or interactively
-    let confirm_epk_mismatch = |_a2l_epk: &str, _ecu_epk: &str| -> Result<(), Box<dyn Error>> {
+    let confirm_epk_mismatch = |_a2l_epk: &str, _ecu_epk: &str| -> xcpclient::Result<()> {
         if !yes {
             if std::io::stdin().is_terminal() {
                 eprint!("Continue anyway? [y/N] ");
@@ -532,7 +521,7 @@ async fn xcp_client_steps(session: &mut Session, args: Args, protocol: &'static 
         }
         Ok(())
     };
-    session.load_description(&description_options, confirm_epk_mismatch).await?;
+    session.load_a2l_with(&a2l_options, confirm_epk_mismatch).await?;
 
     // Print all known calibration objects and get their current value
     if !list_cal.is_empty() {
@@ -625,73 +614,60 @@ async fn xcp_client_steps(session: &mut Session, args: Args, protocol: &'static 
             trace_auto,
             console: true,
         };
-        if session.start_measurement(measurement_list, &measurement_options).await? {
-            // Periodic statistics reporter — prints event and data rate once per second.
-            // Reported at log level Info, independent of --verbose (which only controls per-sample content dumps).
-            let stats_decoder = session.daq_decoder();
-            let deadline = if measurement_duration_ms > 0 {
-                Some(tokio::time::Instant::now() + std::time::Duration::from_millis(measurement_duration_ms))
-            } else {
-                println!("Press Ctrl-C to stop measurement...");
-                None
-            };
-            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
-            ticker.tick().await; // consume the immediate first tick, report rates from t+1s
-            let mut last_report = tokio::time::Instant::now();
-            let mut last_events = 0usize;
-            let mut last_bytes = 0usize;
-            let mut last_lost = 0usize;
-            loop {
-                tokio::select! {
-                    _ = ticker.tick() => {
-                        if let Some(ref d) = stats_decoder {
-                            let (events, bytes, lost) = {
-                                let g = d.lock();
-                                (g.get_event_count(), g.get_byte_count(), g.get_lost_count())
-                            };
-                            let now = tokio::time::Instant::now();
-                            let dt = now.duration_since(last_report).as_secs_f64();
-                            if dt > 0.0 {
-                                if lost > last_lost {
-                                    warn!(
-                                        "Measurement: {:.0} event/s, {:.3} Mbyte/s, {} packets lost",
-                                        (events - last_events) as f64 / dt,
-                                        (bytes - last_bytes) as f64 / dt / 1_000_000.0,
-                                        lost - last_lost
-                                    );
-                                } else {
-                                    info!(
-                                        "Measurement: {:.0} event/s, {:.3} Mbyte/s",
-                                        (events - last_events) as f64 / dt,
-                                        (bytes - last_bytes) as f64 / dt / 1_000_000.0
-                                    );
-                                }
+        // One name is a regular expression, several names are names
+        let names = if measurement_list.len() == 1 {
+            session.find_measurements(&measurement_list[0])
+        } else {
+            measurement_list
+        };
+        session.start_measurement_with(names, &measurement_options, Vec::new()).await?;
+
+        // Periodic statistics reporter — prints event and data rate once per second.
+        // Reported at log level Info, independent of --verbose (which only controls per-sample content dumps).
+        let deadline = if measurement_duration_ms > 0 {
+            Some(tokio::time::Instant::now() + std::time::Duration::from_millis(measurement_duration_ms))
+        } else {
+            println!("Press Ctrl-C to stop measurement...");
+            None
+        };
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+        ticker.tick().await; // consume the immediate first tick, report rates from t+1s
+        let mut last = session.measurement_progress();
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    if let (Some(now), Some(before)) = (session.measurement_progress(), last) {
+                        let dt = (now.elapsed_us - before.elapsed_us) as f64 / 1_000_000.0;
+                        if dt > 0.0 {
+                            let events = (now.event_count - before.event_count) as f64 / dt;
+                            let mbytes = (now.byte_count - before.byte_count) as f64 / dt / 1_000_000.0;
+                            if now.lost_count > before.lost_count {
+                                warn!("Measurement: {:.0} event/s, {:.3} Mbyte/s, {} packets lost", events, mbytes, now.lost_count - before.lost_count);
+                            } else {
+                                info!("Measurement: {:.0} event/s, {:.3} Mbyte/s", events, mbytes);
                             }
-                            last_report = now;
-                            last_events = events;
-                            last_bytes = bytes;
-                            last_lost = lost;
                         }
-                    }
-                    _ = async {
-                        match deadline {
-                            Some(dl) => tokio::time::sleep_until(dl).await,
-                            None => std::future::pending::<()>().await,
-                        }
-                    } => {
-                        break;
-                    }
-                    _ = tokio::signal::ctrl_c(), if deadline.is_none() => {
-                        println!("\nStopping measurement...");
-                        break;
+                        last = Some(now);
                     }
                 }
+                _ = async {
+                    match deadline {
+                        Some(dl) => tokio::time::sleep_until(dl).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    break;
+                }
+                _ = tokio::signal::ctrl_c(), if deadline.is_none() => {
+                    println!("\nStopping measurement...");
+                    break;
+                }
             }
+        }
 
-            // Stop the measurement and print the statistics
-            if let Some(summary) = session.stop_measurement().await? {
-                summary.log();
-            }
+        // Stop the measurement and print the statistics
+        if let Some(summary) = session.stop_measurement().await? {
+            summary.log();
         }
     }
 
@@ -711,10 +687,8 @@ struct ConfigFile {
     dest_addr: Option<String>,
     port: Option<u16>,
     bind_addr: Option<String>,
-    baud_rate: Option<u32>,
     tcp: Option<bool>,
     udp: Option<bool>,
-    sxi: Option<bool>,
     connect_mode: Option<u8>,
     offline: Option<bool>,
     a2l: Option<String>,
@@ -767,10 +741,8 @@ fn merge_config(matches: &clap::ArgMatches, config: ConfigFile, args: &mut Args)
     apply!(dest_addr);
     apply!(port);
     apply!(bind_addr);
-    apply!(baud_rate);
     apply!(tcp);
     apply!(udp);
-    apply!(sxi);
     apply!(connect_mode);
     apply!(offline);
     apply!(a2l);
@@ -833,64 +805,36 @@ async fn main() -> ExitCode {
         }
     }
 
-    // MCP server mode: stdout is the channel for the MCP messages
-    // It is redirected to stderr for everything else, before anything is printed, and the log output goes to stderr
-    #[cfg(feature = "mcp")]
-    let mcp_output = if args.mcp {
-        match xcpclient::mcp::protect_stdout() {
-            Ok(output) => Some(output),
-            Err(e) => {
-                eprintln!("Error: Could not redirect stdout for the MCP server mode: {}", e);
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        None
-    };
-    #[cfg(feature = "mcp")]
-    let log_target = if args.mcp { env_logger::Target::Stderr } else { env_logger::Target::Stdout };
-    #[cfg(not(feature = "mcp"))]
-    let log_target = env_logger::Target::Stdout;
-
-    // Initialize logging
+    // Logging
     let log_level = args.log_level.to_log_level_filter();
     let mut logger = env_logger::Builder::new();
-    logger
-        .target(log_target)
-        .filter_level(log_level)
-        .format_timestamp(None)
-        .format_module_path(false)
-        .format_target(false);
-    // In MCP server mode the warnings logged while a tool runs are part of its result, independent of the log level
+    logger.filter_level(log_level).format_timestamp(None).format_module_path(false).format_target(false);
+
+    // Run the MCP server: stdout is the channel for the MCP messages, the log output goes to stderr
     #[cfg(feature = "mcp")]
     if args.mcp {
-        let _ = xcpclient::log_capture::CaptureLogger::install(logger.build(), log_level);
-    } else {
-        logger.init();
+        let result = run_mcp(args, logger.target(env_logger::Target::Stderr).build(), log_level).await;
+        if let Err(e) = &result {
+            // Without a logger if the server did not get that far
+            if log::log_enabled!(log::Level::Error) {
+                error!("{}", e);
+            } else {
+                eprintln!("Error: {}", e);
+            }
+        }
+        log::logger().flush();
+        // Exit here: the runtime would wait for the blocking read of stdin, which can not be cancelled
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
-    #[cfg(not(feature = "mcp"))]
-    logger.init();
 
+    logger.target(env_logger::Target::Stdout).init();
     info!(
         "xcp_client - version {}.{}.{}",
         env!("CARGO_PKG_VERSION_MAJOR"),
         env!("CARGO_PKG_VERSION_MINOR"),
         env!("CARGO_PKG_VERSION_PATCH")
     );
-
     debug!("{:#?}", args);
-
-    // Run the MCP server
-    #[cfg(feature = "mcp")]
-    if let Some(output) = mcp_output {
-        let result = run_mcp(args, output).await;
-        if let Err(e) = &result {
-            error!("{}", e);
-        }
-        log::logger().flush();
-        // Exit here: the runtime would wait for the blocking read of stdin, which can not be cancelled
-        std::process::exit(if result.is_ok() { 0 } else { 1 });
-    }
 
     // Run the XCP client or the test executor
     match run(args).await {
@@ -902,10 +846,11 @@ async fn main() -> ExitCode {
     }
 }
 
-// Run the MCP server on stdin and the given output until the MCP host closes stdin
+// Run the MCP server until the MCP host closes stdin
+// logger writes to stderr
 #[cfg(feature = "mcp")]
-async fn run_mcp(args: Args, output: xcpclient::mcp::McpOutput) -> Result<(), Box<dyn Error>> {
-    use xcpclient::session::{SessionDefaults, SessionHandle, TransportProtocol, default_file_dir};
+async fn run_mcp(args: Args, logger: env_logger::Logger, log_level: log::LevelFilter) -> Result<(), Box<dyn Error>> {
+    use xcpclient::mcp::McpOptions;
 
     // The options which select an action of the command line are not available, the MCP host selects the actions with tool calls
     let actions = [
@@ -928,22 +873,13 @@ async fn run_mcp(args: Args, output: xcpclient::mcp::McpOutput) -> Result<(), Bo
         ("--download-bin", args.download_bin),
         ("--test", args.test),
         ("--offline", args.offline),
-        ("--sxi", args.sxi),
     ];
     if let Some((option, _)) = actions.iter().find(|(_, used)| *used) {
         return Err(format!("{} can not be used with --mcp", option).into());
     }
 
-    // Directory for the files the server writes on its own, an absolute path
-    let file_dir = if args.mcp_dir.is_empty() {
-        default_file_dir()
-    } else {
-        std::path::absolute(&args.mcp_dir).map_err(|e| format!("--mcp-dir '{}': {}", args.mcp_dir, e))?
-    };
-    info!("Files of the MCP server are written to {}", file_dir.display());
-
     // The target options are the defaults of the connect tool, UDP if no protocol is given
-    let defaults = SessionDefaults {
+    let options = McpOptions {
         dest_addr: args.dest_addr,
         port: args.port,
         protocol: if args.tcp {
@@ -958,30 +894,24 @@ async fn run_mcp(args: Args, output: xcpclient::mcp::McpOutput) -> Result<(), Bo
         a2l: args.a2l,
         elf: args.elf,
         default_event: args.default_event,
-        file_dir,
+        file_dir: if args.mcp_dir.is_empty() { None } else { Some(args.mcp_dir.into()) },
+        read_only: args.mcp_read_only,
     };
-    let session = SessionHandle::spawn(defaults)?;
-    xcpclient::mcp::run_stdio(session, args.mcp_read_only, output).await
+    Ok(xcpclient::mcp::run(options, logger, log_level).await?)
 }
 
 // Select protocol and addresses, run the XCP client or the test executor
 async fn run(args: Args) -> Result<(), Box<dyn Error>> {
-    // Protocol, IP addresses, port, baudrate
+    // Protocol, IP addresses, port
     let dest_addr: std::net::SocketAddr = parse_dest_addr(&args.dest_addr, args.port)?;
     let local_addr: std::net::SocketAddr = parse_dest_addr(&args.bind_addr, 0)?;
-    let mut baud_rate = args.baud_rate;
-    let protocol = if args.tcp {
-        "TCP"
-    } else if args.udp {
-        "UDP"
-    } else if args.sxi {
-        if baud_rate == 0 {
-            baud_rate = 115200;
-        }
-        "SxI"
+    let protocol = if args.udp {
+        TransportProtocol::Udp
     } else {
-        warn!("No protocol specified, defaulting to TCP");
-        "TCP"
+        if !args.tcp {
+            warn!("No protocol specified, defaulting to TCP");
+        }
+        TransportProtocol::Tcp
     };
 
     // Run the test executor if --test is specified
@@ -994,9 +924,7 @@ async fn run(args: Args) -> Result<(), Box<dyn Error>> {
     }
     // Run the XCP client
     else {
-        xcp_client(args, protocol, dest_addr, local_addr, baud_rate)
-            .await
-            .map_err(|e| format!("XCP client error: {}", e))?;
+        xcp_client(args, protocol, dest_addr, local_addr).await.map_err(|e| format!("XCP client error: {}", e))?;
     }
 
     Ok(())

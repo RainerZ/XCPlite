@@ -67,7 +67,6 @@ directory, state = run("same_directory", [], ".")
 print("\n===== command line")
 directory = WORK / "command_line"
 directory.mkdir()
-(directory / "XCP_104.aml").write_bytes((XCPCLIENT_DIR / "XCP_104.aml").read_bytes())
 target = subprocess.Popen([TARGET], cwd=directory, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1.5)
 try:

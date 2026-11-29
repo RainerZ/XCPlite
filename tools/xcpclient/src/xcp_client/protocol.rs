@@ -15,13 +15,13 @@ use super::*;
 
 impl XcpClient {
     //------------------------------------------------------------------------
-    // Execute a XCP command with no other parameters
+    /// Execute an XCP command without parameters, returns the response packet
     pub async fn command(&mut self, command_code: u8) -> Result<Vec<u8>, Box<dyn Error>> {
         self.send_command(XcpCommandBuilder::new(command_code).build()).await
     }
 
     //------------------------------------------------------------------------
-    // GET_STATUS, used to check that the XCP server still responds
+    /// GET_STATUS, used to check that the XCP server still responds
     pub async fn get_status(&mut self) -> Result<(), Box<dyn Error>> {
         self.send_command(XcpCommandBuilder::new(CC_GET_STATUS).build()).await?;
         Ok(())
@@ -30,6 +30,7 @@ impl XcpClient {
     //------------------------------------------------------------------------
     // calibration segment and page control
 
+    /// The calibration page the ECU uses for a segment (GET_CAL_PAGE)
     pub async fn get_ecu_page(&mut self, segment: u8) -> Result<u8, Box<dyn Error>> {
         let mode = CAL_PAGE_MODE_ECU;
         let data = self.send_command(XcpCommandBuilder::new(CC_GET_CAL_PAGE).add_u8(mode).add_u8(segment).build()).await?;
@@ -37,6 +38,7 @@ impl XcpClient {
         Ok(page)
     }
 
+    /// The calibration page the XCP access uses for a segment (GET_CAL_PAGE)
     pub async fn get_xcp_page(&mut self, segment: u8) -> Result<u8, Box<dyn Error>> {
         let mode = CAL_PAGE_MODE_XCP;
         let data = self.send_command(XcpCommandBuilder::new(CC_GET_CAL_PAGE).add_u8(mode).add_u8(segment).build()).await?;
@@ -44,6 +46,7 @@ impl XcpClient {
         Ok(page)
     }
 
+    /// Set the calibration page the ECU uses, for all segments (SET_CAL_PAGE)
     pub async fn set_ecu_page(&mut self, page: u8) -> Result<(), Box<dyn Error>> {
         let mode = CAL_PAGE_MODE_ECU | 0x80; // All segments
         self.send_command(XcpCommandBuilder::new(CC_SET_CAL_PAGE).add_u8(mode).add_u8(0).add_u8(page).build())
@@ -51,6 +54,7 @@ impl XcpClient {
         Ok(())
     }
 
+    /// Set the calibration page the XCP access uses, for all segments (SET_CAL_PAGE)
     pub async fn set_xcp_page(&mut self, page: u8) -> Result<(), Box<dyn Error>> {
         let mode = CAL_PAGE_MODE_XCP | 0x80; // All segments
         self.send_command(XcpCommandBuilder::new(CC_SET_CAL_PAGE).add_u8(mode).add_u8(0).add_u8(page).build())
@@ -61,6 +65,7 @@ impl XcpClient {
     //------------------------------------------------------------------------
     // XCP memory access services (calibration and polling of measurement values)
 
+    /// Set the address for the following UPLOAD and DOWNLOAD commands (SET_MTA)
     pub async fn set_mta(&mut self, addr_ext: u8, addr: u32) -> Result<(), Box<dyn Error>> {
         trace!("set_mta addr={}:{:08X}", addr_ext, addr);
         self.send_command(XcpCommandBuilder::new(CC_SET_MTA).add_u8(0).add_u8(0).add_u8(addr_ext).add_u32(addr).build())
@@ -68,6 +73,7 @@ impl XcpClient {
         Ok(())
     }
 
+    /// Write bytes to an address (SHORT_DOWNLOAD), the data must fit into one command packet
     pub async fn short_download(&mut self, addr: u32, ext: u8, data_bytes: &[u8]) -> Result<(), Box<dyn Error>> {
         let len: u8 = data_bytes
             .len()
@@ -87,6 +93,7 @@ impl XcpClient {
         Ok(())
     }
 
+    /// Read size bytes from an address (SHORT_UPLOAD), returns the response packet with the data from byte 1 on
     pub async fn short_upload(&mut self, addr: u32, ext: u8, size: u8) -> Result<Vec<u8>, Box<dyn Error>> {
         trace!("short_upload addr={}:{:08X},{}", ext, addr, size);
         let data = self
@@ -95,12 +102,14 @@ impl XcpClient {
         Ok(data)
     }
 
+    /// Read size bytes from the address set with set_mta (UPLOAD), returns the response packet with the data from byte 1 on
     pub async fn upload(&mut self, size: u8) -> Result<Vec<u8>, Box<dyn Error>> {
         trace!("upload size={}", size);
         let data = self.send_command(XcpCommandBuilder::new(CC_UPLOAD).add_u8(size).build()).await?;
         Ok(data)
     }
 
+    /// Write bytes to the address set with set_mta (DOWNLOAD), at most MAX_CTO - 2 bytes
     pub async fn download(&mut self, data_bytes: &[u8]) -> Result<(), Box<dyn Error>> {
         let n = data_bytes.len();
         trace!("download len={}, data={:?}", n, data_bytes);
@@ -113,12 +122,14 @@ impl XcpClient {
         Ok(())
     }
 
+    /// Begin a group of parameter changes which the target applies together (user command 1 of XCPlite)
     pub async fn modify_begin(&mut self) -> Result<(), Box<dyn Error>> {
         trace!("modify_begin");
         self.send_command(XcpCommandBuilder::new(CC_USER).add_u8(1).add_u8(0).add_u8(0).build()).await?;
         Ok(())
     }
 
+    /// End the group of parameter changes, the target applies them (user command 2 of XCPlite)
     pub async fn modify_end(&mut self) -> Result<(), Box<dyn Error>> {
         trace!("modify_end");
         self.send_command(XcpCommandBuilder::new(CC_USER).add_u8(2).add_u8(0).add_u8(0).build()).await?;
@@ -128,7 +139,7 @@ impl XcpClient {
     //------------------------------------------------------------------------
     // XCP memory access services, upload and download of larger data blocks
 
-    // Upload a memory block of block_size bytes from the XCP server
+    /// Read block_size bytes from the address set with set_mta, with as many UPLOAD commands as needed
     pub async fn upload_memory_block(&mut self, block_size: u32) -> Result<Vec<u8>, Box<dyn Error>> {
         trace!("upload_memory_block block_size={}", block_size);
 
@@ -143,7 +154,7 @@ impl XcpClient {
         Ok(result)
     }
 
-    // Download a memory block of data_bytes to the XCP server
+    /// Write the bytes to the address set with set_mta, with as many DOWNLOAD commands as needed
     pub async fn download_memory_block(&mut self, data_bytes: &[u8]) -> Result<(), Box<dyn Error>> {
         let mut block_size = data_bytes.len();
         trace!("download_memory_block block_size={}", block_size);
@@ -267,6 +278,7 @@ impl XcpClient {
         Ok(())
     }
 
+    /// Name of an event (GET_DAQ_EVENT_INFO)
     pub async fn get_daq_event_info(&mut self, event_id: u16) -> Result<String, Box<dyn Error>> {
         let data = self.send_command(XcpCommandBuilder::new(CC_GET_DAQ_EVENT_INFO).add_u8(0).add_u16(event_id).build()).await?;
         let event_name_len = data[3];

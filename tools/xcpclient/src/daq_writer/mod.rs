@@ -51,6 +51,7 @@ pub struct DaqLayout {
 }
 
 impl DaqLayout {
+    /// Layout with a 4 byte timestamp
     pub fn new(header_size: usize, timestamp_resolution_ns: u64, daq_lists: Vec<XcpDaqList>) -> DaqLayout {
         DaqLayout {
             header_size,
@@ -125,7 +126,7 @@ pub trait DaqWriter: Send {
 // DaqDecoder
 
 /// Receives the DAQ packets from the XCP client and hands them to the writers
-pub struct DaqDecoder {
+pub(crate) struct DaqDecoder {
     writers: Vec<Box<dyn DaqWriter>>,
     layout: Option<DaqLayout>,
     timestamp_resolution: u64,

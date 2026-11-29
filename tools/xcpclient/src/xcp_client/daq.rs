@@ -205,6 +205,7 @@ fn split_daq_lists(objects: &[XcpClientMeasurementObject], max_odt_entry_count: 
 /// Description of a measurable object
 #[derive(Debug, Clone)]
 pub struct XcpMeasurementInfo {
+    /// Name in the A2L file
     pub name: String,
     /// Address with the fixed or default event, if there is one
     pub a2l_addr: A2lAddr,
@@ -212,6 +213,7 @@ pub struct XcpMeasurementInfo {
     pub a2l_type: A2lType,
     /// Array dimensions x, y (MATRIX_DIM), [1, 1] for a scalar
     pub dim: [u16; 2],
+    /// Unit, empty if there is none
     pub unit: String,
     /// Name of the event, None if the object has no event or the event is not in the event list
     pub event_name: Option<String>,
@@ -387,6 +389,7 @@ impl XcpClient {
         }
     }
 
+    /// The measurement object of a handle
     pub fn get_measurement_object(&self, handle: XcpMeasurementObjectHandle) -> &XcpClientMeasurementObject {
         &self.measurement_object_list[handle.0]
     }
@@ -450,6 +453,7 @@ impl XcpClient {
         Ok(())
     }
 
+    /// Set up the DAQ lists for the measurement objects and start the measurement
     pub async fn start_measurement(&mut self) -> Result<(), Box<dyn Error>> {
         debug!("Start measurement");
 
@@ -759,7 +763,7 @@ mod tests {
     // Client with the maximum ODT entry size and the default DTO size of XCPlite, a DAQ packet holds 1016 bytes
     fn measurable_client() -> XcpClient {
         let addr: std::net::SocketAddr = "127.0.0.1:5555".parse().unwrap();
-        let mut client = XcpClient::new("UDP", addr, addr, 0);
+        let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
         client.set_registry(measurable_registry());
         client.max_odt_entry_size = 248;
         client.max_dto_size = 1024;

@@ -10,10 +10,14 @@ use super::XcpClient;
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // A2L address
 
+/// Address of an object in the XCP server
 #[derive(Debug, Clone, Copy)]
 pub struct A2lAddr {
+    /// Address extension
     pub ext: u8,
+    /// Address
     pub addr: u32,
+    /// Event id, None for an object without an event
     pub event: Option<u16>,
 }
 
@@ -30,11 +34,16 @@ impl std::fmt::Display for A2lAddr {
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // A2L type encoding and descriptor
 
+/// How the bytes of a basic type value are read
 #[derive(Debug, Clone, Copy)]
 pub enum A2lTypeEncoding {
+    /// Signed integer
     Signed,
+    /// Unsigned integer
     Unsigned,
+    /// Floating point number
     Float,
+    /// Not a basic type value
     Blob,
 }
 
@@ -49,9 +58,12 @@ impl From<&McValueType> for A2lTypeEncoding {
     }
 }
 
+/// Size and encoding of a basic type value
 #[derive(Debug, Clone, Copy)]
 pub struct A2lType {
+    /// Size in bytes
     pub size: usize,
+    /// Encoding
     pub encoding: A2lTypeEncoding,
 }
 
@@ -97,9 +109,13 @@ impl A2lType {
 /// A physical value is a number with a unit or the label of an enum value
 #[derive(Debug, Clone, PartialEq)]
 pub enum A2lValue {
+    /// Signed integer
     Signed(i64),
+    /// Unsigned integer
     Unsigned(u64),
+    /// Floating point number
     Float(f64),
+    /// Label of an enum value
     Label(String),
 }
 
@@ -239,30 +255,38 @@ impl A2lConversion {
     }
 }
 
+/// Limits of a calibration object from the A2L file
 #[derive(Debug, Clone, Copy)]
 pub struct A2lLimits {
+    /// Lower limit
     pub lower: f64,
+    /// Upper limit
     pub upper: f64,
 }
 
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // Calibration object
 
+/// Handle of a calibration object of an XcpClient
 #[derive(Debug, Clone, Copy)]
 pub struct XcpCalibrationObjectHandle(pub(super) usize);
 
 impl XcpCalibrationObjectHandle {
+    /// Name of the object
     pub fn get_name(self, xcp_client: &mut XcpClient) -> &str {
         xcp_client.get_calibration_object(self).get_name()
     }
+    /// Address of the object
     pub fn get_a2l_addr(self, xcp_client: &mut XcpClient) -> A2lAddr {
         xcp_client.get_calibration_object(self).get_a2l_addr()
     }
+    /// Type of the object
     pub fn get_a2l_type(self, xcp_client: &mut XcpClient) -> A2lType {
         xcp_client.get_calibration_object(self).get_a2l_type()
     }
 }
 
+/// A calibration object with the value last read or written
 #[derive(Debug)]
 pub struct XcpClientCalibrationObject {
     pub(super) name: String,
@@ -273,6 +297,7 @@ pub struct XcpClientCalibrationObject {
 }
 
 impl XcpClientCalibrationObject {
+    /// Create a calibration object without a value
     pub fn new(name: &str, a2l_addr: A2lAddr, get_type: A2lType, a2l_limits: A2lLimits) -> XcpClientCalibrationObject {
         XcpClientCalibrationObject {
             name: name.to_string(),
@@ -283,24 +308,31 @@ impl XcpClientCalibrationObject {
         }
     }
 
+    /// Name of the object
     pub fn get_name(&self) -> &str {
         &self.name
     }
+    /// Type of the object
     pub fn get_a2l_type(&self) -> A2lType {
         self.get_type
     }
+    /// Address of the object
     pub fn get_a2l_addr(&self) -> A2lAddr {
         self.a2l_addr
     }
+    /// Limits from the A2L file
     pub fn get_a2l_limits(&self) -> A2lLimits {
         self.a2l_limits
     }
+    /// Set the cached value, little endian bytes
     pub fn set_value(&mut self, bytes: &[u8]) {
         self.value = bytes.to_vec();
     }
+    /// The cached value, little endian bytes
     pub fn get_value(&mut self) -> &[u8] {
         &self.value
     }
+    /// The cached value as an unsigned integer
     pub fn get_value_u64(&self) -> u64 {
         let mut value = 0u64;
         for i in (0..self.get_type.size).rev() {
@@ -309,6 +341,7 @@ impl XcpClientCalibrationObject {
         }
         value
     }
+    /// The cached value as a signed integer
     pub fn get_value_i64(&self) -> i64 {
         let size = self.get_type.size;
         let mut value: i64 = if self.value[size - 1] & 0x80 != 0 { -1 } else { 0 };
@@ -324,34 +357,47 @@ impl XcpClientCalibrationObject {
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // Measurement object
 
+/// Handle of a measurement object of an XcpClient
 #[derive(Debug, Copy, Clone)]
 pub struct XcpMeasurementObjectHandle(pub usize);
 
 impl XcpMeasurementObjectHandle {
+    /// Name of the object
     pub fn get_name(self, xcp_client: &mut XcpClient) -> &str {
         xcp_client.get_measurement_object(self).get_name()
     }
+    /// Address of the object
     pub fn get_a2l_addr(self, xcp_client: &mut XcpClient) -> A2lAddr {
         xcp_client.get_measurement_object(self).get_a2l_addr()
     }
+    /// Type of one element of the object
     pub fn get_a2l_type(self, xcp_client: &mut XcpClient) -> A2lType {
         xcp_client.get_measurement_object(self).get_a2l_type()
     }
 }
 
+/// A measurement object with its place in the DAQ lists
 #[derive(Debug, Clone)]
 pub struct XcpClientMeasurementObject {
     pub(super) name: String,
+    /// Address with the event
     pub a2l_addr: A2lAddr,
-    pub a2l_type: A2lType, // Type of one element
-    pub dim: [u16; 2],     // Array dimensions x, y (MATRIX_DIM), [1, 1] for a scalar, the elements are stored x fastest
+    /// Type of one element
+    pub a2l_type: A2lType,
+    /// Array dimensions x, y (MATRIX_DIM), [1, 1] for a scalar, the elements are stored x fastest
+    pub dim: [u16; 2],
+    /// Conversion from raw to physical value
     pub conversion: A2lConversion,
+    /// DAQ list number, set at measurement start
     pub daq: u16,
+    /// ODT number in the DAQ list, set at measurement start
     pub odt: u8,
+    /// Offset in the DAQ packet, set at measurement start
     pub offset: u16,
 }
 
 impl XcpClientMeasurementObject {
+    /// Create a scalar measurement object
     pub fn new(name: &str, a2l_addr: A2lAddr, a2l_type: A2lType, conversion: A2lConversion) -> XcpClientMeasurementObject {
         XcpClientMeasurementObject {
             name: name.to_string(),
@@ -373,15 +419,19 @@ impl XcpClientMeasurementObject {
     pub fn size(&self) -> usize {
         self.a2l_type.size * self.dim[0] as usize * self.dim[1] as usize
     }
+    /// Name of the object
     pub fn get_name(&self) -> &str {
         &self.name
     }
+    /// Address with the event
     pub fn get_a2l_addr(&self) -> A2lAddr {
         self.a2l_addr
     }
+    /// Type of one element
     pub fn get_a2l_type(&self) -> A2lType {
         self.a2l_type
     }
+    /// Conversion from raw to physical value
     pub fn get_conversion(&self) -> &A2lConversion {
         &self.conversion
     }

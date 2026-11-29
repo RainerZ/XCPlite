@@ -119,9 +119,7 @@ Possible future improvements:
 */
 
 // Dwarf reader
-// This module contains modified code adapted from https://github.com/DanielT/a2ltool
-// Original code licensed under MIT/Apache-2.0
-// Copyright (c) DanielT
+// Modified code from https://github.com/DanielT/a2ltool, Copyright (c) 2021 Daniel Thaler, MIT license, see LICENSE-THIRD-PARTY
 mod debuginfo;
 use debuginfo::{DbgDataType, DebugData, FrameBase, TypeInfo, VarInfo};
 

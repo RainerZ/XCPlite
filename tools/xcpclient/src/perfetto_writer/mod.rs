@@ -45,6 +45,9 @@ use log::{debug, error, info, trace, warn};
 use crate::daq_writer::{DaqLayout, DaqSample, DaqWriter};
 use crate::xcp_client::{A2lValue, OdtEntry, XcpDaqList};
 
+/// Open a trace file in the Perfetto UI in the default browser
+pub mod open;
+
 // Process id of the signals which do not belong to a context, the contexts follow
 // Above the thread ids, Perfetto marks a thread with the id of its process as main thread
 const PID_ECU: u32 = 10000;
@@ -103,6 +106,7 @@ struct SpanTrack {
     last: u64,                 // Last timestamp
 }
 
+/// Writes measurement data as a trace file for Perfetto, in the Chrome Trace Event JSON format
 pub struct PerfettoWriter<W: Write> {
     writer: W,
     ecu_name: String,
@@ -128,6 +132,7 @@ impl PerfettoWriter<std::io::BufWriter<std::fs::File>> {
 }
 
 impl<W: Write> PerfettoWriter<W> {
+    /// A writer to any output
     pub fn new(writer: W) -> Self {
         PerfettoWriter {
             writer,
@@ -674,7 +679,7 @@ impl<W: Write + Send> DaqWriter for PerfettoWriter<W> {
 
 /// Which trace signals are added to the measurement (xcpclient --trace-auto)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TraceAuto {
+pub(crate) enum TraceAuto {
     Off,     // None
     Context, // The spans of the contexts of the selected signals
     Links,   // Also the links of these contexts and, if there are any, the spans of all contexts as possible producers
@@ -695,7 +700,7 @@ impl std::str::FromStr for TraceAuto {
 }
 
 /// The context a signal or event name belongs to: the longest context name which is a prefix of name, followed by '.'
-pub fn context_of<'a>(contexts: impl IntoIterator<Item = &'a str>, name: &str) -> Option<&'a str> {
+pub(crate) fn context_of<'a>(contexts: impl IntoIterator<Item = &'a str>, name: &str) -> Option<&'a str> {
     contexts
         .into_iter()
         .filter(|c| name.strip_prefix(c).is_some_and(|s| s.starts_with('.')))
@@ -717,8 +722,8 @@ fn is_link_signal(context: &str, name: &str) -> bool {
     member(context, name).is_some_and(|m| m.starts_with("link_") && !m.contains('.'))
 }
 
-/// The contexts in a list of measurement names: each <context> with the signals <context>.span, .level and .span_dt
-pub fn find_contexts<'a>(names: impl IntoIterator<Item = &'a str> + Clone) -> Vec<String> {
+/// The contexts in a list of measurement names: each `<context>` with the signals `<context>.span`, `.level` and `.span_dt`
+pub(crate) fn find_contexts<'a>(names: impl IntoIterator<Item = &'a str> + Clone) -> Vec<String> {
     let has = |name: String| names.clone().into_iter().any(|n| n == name);
     names
         .clone()
@@ -732,7 +737,7 @@ pub fn find_contexts<'a>(names: impl IntoIterator<Item = &'a str> + Clone) -> Ve
 /// The trace signals to add to the selected signals
 /// measurements are all measurement names with the name of their event, selected are the names of the selected signals
 /// Returns the names to add, without those already selected, in the order of measurements
-pub fn trace_signals(level: TraceAuto, measurements: &[(String, Option<String>)], selected: &[String]) -> Vec<String> {
+pub(crate) fn trace_signals(level: TraceAuto, measurements: &[(String, Option<String>)], selected: &[String]) -> Vec<String> {
     let contexts = find_contexts(measurements.iter().map(|(n, _)| n.as_str()));
     let contexts = || contexts.iter().map(String::as_str);
     let is_selected = |name: &str| selected.iter().any(|s| s == name);

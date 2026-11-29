@@ -10,7 +10,7 @@ use super::types::{A2lAddr, A2lConversion, A2lType, A2lValue};
 
 /// Size of the DAQ timestamp in bytes, behind the DAQ header in the first ODT of a DAQ list
 /// xcpclient uses one ODT per DAQ list, so every DAQ packet has a timestamp
-pub const DAQ_TIMESTAMP_SIZE: usize = 4;
+pub(crate) const DAQ_TIMESTAMP_SIZE: usize = 4;
 
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // OdtEntry — describes one DAQ signal entry in an ODT
@@ -19,12 +19,18 @@ pub const DAQ_TIMESTAMP_SIZE: usize = 4;
 /// Describes a single ODT entry
 #[derive(Debug)]
 pub struct OdtEntry {
+    /// Name of the signal
     pub name: String,
-    pub a2l_type: A2lType, // type of one element
-    pub dim: [u16; 2],     // array dimensions x, y (MATRIX_DIM), [1, 1] for a scalar, the elements are stored x fastest
+    /// Type of one element
+    pub a2l_type: A2lType,
+    /// Array dimensions x, y (MATRIX_DIM), [1, 1] for a scalar, the elements are stored x fastest
+    pub dim: [u16; 2],
+    /// Address of the signal
     pub a2l_addr: A2lAddr,
-    pub conversion: A2lConversion, // conversion from raw to physical value, for each element
-    pub offset: u16,               // offset from data start, not including daq header and timestamp
+    /// Conversion from raw to physical value, for each element
+    pub conversion: A2lConversion,
+    /// Offset in the payload of the DAQ list, without DAQ header and timestamp
+    pub offset: u16,
 }
 
 impl OdtEntry {
@@ -83,11 +89,16 @@ impl OdtEntry {
 /// the transport layer may add fill bytes. The payload of the DAQ list is the payload of all ODTs (size bytes).
 #[derive(Debug)]
 pub struct XcpDaqList {
-    pub event_id: u16,              // id of the event the DAQ list is attached to
-    pub event_name: Option<String>, // unique name of the event (with instance index), None if the event is not in the registry event list
-    pub entries: Vec<OdtEntry>,     // signals of the DAQ list, offsets are relative to the payload of all ODTs
-    pub odt_sizes: Vec<usize>,      // payload size of each ODT, empty for one ODT with size bytes
-    pub size: usize,                // payload size in bytes of all ODTs, without DAQ header and timestamp
+    /// Id of the event the DAQ list is attached to
+    pub event_id: u16,
+    /// Unique name of the event (with instance index), None if the event is not in the registry event list
+    pub event_name: Option<String>,
+    /// Signals of the DAQ list, offsets are relative to the payload of all ODTs
+    pub entries: Vec<OdtEntry>,
+    /// Payload size of each ODT, empty for one ODT with size bytes
+    pub odt_sizes: Vec<usize>,
+    /// Payload size in bytes of all ODTs, without DAQ header and timestamp
+    pub size: usize,
 }
 
 impl XcpDaqList {
@@ -208,29 +219,40 @@ mod tests {
         let entry = OdtEntry { dim: [1, 1], ..entry };
         assert!(!entry.is_array());
     }
+
+    // XCPlite sends a line with line end and terminating 0, the text ends at the 0
+    #[test]
+    fn test_serv_text_line() {
+        assert_eq!(serv_text_line(b"Reset counter\n\0"), "Reset counter");
+        assert_eq!(serv_text_line(b"no end"), "no end");
+        assert_eq!(serv_text_line(b"first\0second"), "first");
+        assert_eq!(serv_text_line(b""), "");
+        assert_eq!(serv_text_line(&[b'a', 0xFF, b'b', b'\r', b'\n']), "a\u{FFFD}b");
+    }
 }
 
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // XcpTextDecoder — receives XCP service-text messages from the server
 
+/// Receives the texts the XCP server sends (SERV_TEXT)
 pub trait XcpTextDecoder {
-    /// Handle incomming SERV_TEXT data from XCP server
+    /// Handle incoming SERV_TEXT data from the XCP server, one message is one line of text
+    /// The default logs the text at info level
     fn decode(&self, data: &[u8]) {
-        print!("[SERV_TEXT] ");
-        let mut j = 0;
-        while j < data.len() {
-            if data[j] == 0 {
-                break;
-            }
-            print!("{}", data[j] as char);
-            j += 1;
-        }
+        log::info!("[SERV_TEXT] {}", serv_text_line(data));
     }
+}
+
+// The text of a SERV_TEXT message: up to the terminating 0, without the line end
+fn serv_text_line(data: &[u8]) -> String {
+    let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
+    String::from_utf8_lossy(&data[..end]).trim_end().to_string()
 }
 
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // XcpDaqDecoder — receives raw DAQ packets and decodes them into measurement values
 
+/// Receives the DAQ packets of a measurement and decodes them
 pub trait XcpDaqDecoder {
     /// Handle incomming DAQ packet from XCP server
     /// Transport layer header has been stripped

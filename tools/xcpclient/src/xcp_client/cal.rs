@@ -18,6 +18,7 @@ impl XcpClient {
     // XcpCalibrationObject, XcpCalibrationObjectHandle (index pointer to XcpCalibrationObject),
     // XcpXcpCalibrationObjectHandle is assumed immutable and the actual value is cached
 
+    /// The calibration object of a handle
     pub fn get_calibration_object(&self, handle: XcpCalibrationObjectHandle) -> &XcpClientCalibrationObject {
         &self.calibration_object_list[handle.0]
     }
@@ -27,10 +28,7 @@ impl XcpClient {
     pub async fn create_calibration_object(&mut self, name: &str) -> Result<XcpCalibrationObjectHandle, Box<dyn Error>> {
         let registry = self.registry()?;
         match registry.instance_list.get_instance(name, xcp_registry::McObjectType::Characteristic, None) {
-            None => {
-                error!("Characteristic {} not found", name);
-                Err(Box::new(XcpError::new(ERROR_NOT_FOUND, 0)) as Box<dyn Error>)
-            }
+            None => Err(Box::new(XcpError::new(ERROR_NOT_FOUND, 0)) as Box<dyn Error>),
             Some(instance) => {
                 let (ext, addr) = instance.get_address().get_a2l_addr(registry);
                 let a2l_addr: A2lAddr = A2lAddr { ext, addr, event: None };
@@ -40,14 +38,12 @@ impl XcpClient {
                 };
                 // Instances of a typedef (struct) have no limits, xcp_client supports only basic type instances
                 let (Some(lower), Some(upper)) = (instance.get_min(), instance.get_max()) else {
-                    error!("Characteristic {} is not a basic type value", name);
-                    return Err(Box::new(XcpError::new(ERROR_NOT_FOUND, 0)) as Box<dyn Error>);
+                    return Err(format!("Characteristic {} is not a basic type value", name).into());
                 };
                 let a2l_limits: A2lLimits = A2lLimits { lower, upper };
                 let mut o = XcpClientCalibrationObject::new(instance.get_name(), a2l_addr, a2l_type, a2l_limits);
                 let size = o.get_type.size;
                 if size >= 256 {
-                    error!("Characteristic {} has {} bytes, xcp_client currently supports only <256 byte values", name, size);
                     return Err(format!("Characteristic {} has {} bytes, values of more than 255 bytes are not supported", name, size).into());
                 }
                 if self.is_connected() {
@@ -66,6 +62,7 @@ impl XcpClient {
         }
     }
 
+    /// Write an unsigned integer value, checked against the limits from the A2L file
     pub async fn set_value_u64(&mut self, handle: XcpCalibrationObjectHandle, value: u64) -> Result<(), Box<dyn Error>> {
         let obj = &self.calibration_object_list[handle.0];
         if (value as f64) > obj.a2l_limits.upper || (value as f64) < obj.a2l_limits.lower {
@@ -77,6 +74,7 @@ impl XcpClient {
         self.calibration_object_list[handle.0].set_value(slice);
         Ok(())
     }
+    /// Write a signed integer value, checked against the limits from the A2L file
     pub async fn set_value_i64(&mut self, handle: XcpCalibrationObjectHandle, value: i64) -> Result<(), Box<dyn Error>> {
         let obj = &self.calibration_object_list[handle.0];
         if (value as f64) > obj.a2l_limits.upper || (value as f64) < obj.a2l_limits.lower {
@@ -88,6 +86,7 @@ impl XcpClient {
         self.calibration_object_list[handle.0].set_value(slice);
         Ok(())
     }
+    /// Write a floating point value, checked against the limits from the A2L file
     pub async fn set_value_f64(&mut self, handle: XcpCalibrationObjectHandle, value: f64) -> Result<(), Box<dyn Error>> {
         let obj = &self.calibration_object_list[handle.0];
         if value > obj.a2l_limits.upper || value < obj.a2l_limits.lower {
@@ -122,8 +121,7 @@ impl XcpClient {
                 v
             }
             _ => {
-                error!("set_value_f64: unsupported type {:?}", value_type);
-                return Err(Box::new(XcpError::new(ERROR_TYPE_MISMATCH, 0)) as Box<dyn Error>);
+                return Err(format!("Values of type {:?} can not be written", value_type).into());
             }
         };
         let slice = &value.to_le_bytes()[0..value_size];
@@ -132,6 +130,7 @@ impl XcpClient {
         Ok(())
     }
 
+    /// Read the value from the XCP server and return it as an unsigned integer
     pub async fn read_value_u64(&mut self, index: XcpCalibrationObjectHandle) -> Result<u64, Box<dyn Error>> {
         let obj = &self.calibration_object_list[index.0];
         let a2l_addr = obj.a2l_addr;
@@ -144,16 +143,19 @@ impl XcpClient {
         Ok(self.get_value_u64(index))
     }
 
+    /// The value last read or written, as an unsigned integer
     pub fn get_value_u64(&mut self, index: XcpCalibrationObjectHandle) -> u64 {
         let obj = &self.calibration_object_list[index.0];
         obj.get_value_u64()
     }
 
+    /// The value last read or written, as a signed integer
     pub fn get_value_i64(&mut self, index: XcpCalibrationObjectHandle) -> i64 {
         let obj = &self.calibration_object_list[index.0];
         obj.get_value_i64()
     }
 
+    /// The value last read or written, as a floating point number
     pub fn get_value_f64(&mut self, index: XcpCalibrationObjectHandle) -> f64 {
         let obj = &self.calibration_object_list[index.0];
         let v = obj.get_value_u64();
@@ -307,7 +309,7 @@ impl XcpClient {
     // A BIN file is an XCPlite persistence file, it also contains the event list and the context list
     // contexts is the context list of the target (conv.contexts in the A2L file), events named <context>.<name> are written as events of this context
     // Returns the number of segments saved
-    pub async fn save_calibration_segments_to_file<P: AsRef<std::path::Path>>(&mut self, bin_path: &P, contexts: &[ContextDescriptor]) -> Result<usize, Box<dyn Error>> {
+    pub(crate) async fn save_calibration_segments_to_file<P: AsRef<std::path::Path>>(&mut self, bin_path: &P, contexts: &[ContextDescriptor]) -> Result<usize, Box<dyn Error>> {
         info!("Save calibration segments to file {}", bin_path.as_ref().display());
 
         // The file format is selected by the extension
@@ -415,7 +417,7 @@ mod tests {
 
     fn new_client(reg: Registry) -> XcpClient {
         let addr: SocketAddr = "127.0.0.1:5555".parse().unwrap();
-        let mut client = XcpClient::new("UDP", addr, addr, 0);
+        let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
         client.set_registry(reg);
         client
     }
@@ -461,7 +463,7 @@ mod tests {
     #[tokio::test]
     async fn calibration_without_registry_fails() {
         let addr: SocketAddr = "127.0.0.1:5555".parse().unwrap();
-        let mut client = XcpClient::new("UDP", addr, addr, 0);
+        let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
         assert!(client.find_characteristics(".*").is_empty());
         assert!(client.find_measurements(".*").is_empty());
         assert!(client.create_calibration_object("parameters.counter_max").await.is_err());
@@ -520,7 +522,7 @@ mod tests {
         }
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let mut client = XcpClient::new("UDP", peer.local_addr().unwrap(), socket.local_addr().unwrap(), 0);
+        let mut client = XcpClient::new(TransportProtocol::Udp, peer.local_addr().unwrap(), socket.local_addr().unwrap());
         // A 128-byte CTO leaves 126 bytes per DOWNLOAD. Larger fixtures exercise
         // chunking through the same peer as the segment reconstruction tests.
         client.max_cto_size = 128;

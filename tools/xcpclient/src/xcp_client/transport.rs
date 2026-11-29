@@ -331,13 +331,14 @@ impl XcpClient {
     //------------------------------------------------------------------------
     // Connect/disconnect to server, create receive task
 
+    /// Connect to the XCP server, read its properties and start the receive task: DAQ packets go to daq_decoder, the texts of the server to text_decoder
     pub async fn connect<D, T>(&mut self, connect_mode: u8, daq_decoder: Arc<Mutex<D>>, text_decoder: T) -> Result<(), Box<dyn Error>>
     where
         T: XcpTextDecoder + Send + 'static,
         D: XcpDaqDecoder + Send + 'static,
     {
         // Create socket
-        let socket = if self.protocol == "TCP" {
+        let socket = if self.protocol == TransportProtocol::Tcp {
             // Create TCP socket and connect
             let stream = TcpStream::connect(self.dest_addr).await?;
             debug!("TCP connection established to {:?}", stream.peer_addr()?);
@@ -463,11 +464,13 @@ impl XcpClient {
         Ok(())
     }
 
+    /// The DAQ decoder given at connect
     pub fn get_daq_decoder(&mut self) -> Option<Arc<Mutex<dyn XcpDaqDecoder>>> {
         self.daq_decoder.as_ref().map(|d| d.clone())
     }
 
     //------------------------------------------------------------------------
+    /// Disconnect and stop the receive task, an error of the DISCONNECT command is ignored
     pub async fn disconnect(&mut self) -> Result<(), Box<dyn Error>> {
         // Ignore errors and assume disconnected
 
@@ -493,15 +496,16 @@ impl XcpClient {
     }
 
     //------------------------------------------------------------------------
+    /// True if connected to the XCP server
     pub fn is_connected(&mut self) -> bool {
         self.task_control.connected
     }
 
     //------------------------------------------------------------------------
-    // Get server identification
-    // Returns (0, Some(text)) for text received inline or uploaded immediately.
-    // Returns (size, None) when a separate upload is needed.
-    // Returns (0, None) when the requested data is unavailable.
+    /// Get an identification of the XCP server (GET_ID)
+    /// Returns (0, Some(text)) for text received inline or uploaded immediately.
+    /// Returns (size, None) when a separate upload is needed.
+    /// Returns (0, None) when the requested data is unavailable.
     pub async fn get_id(&mut self, id_type: u8) -> Result<(u32, Option<String>), Box<dyn Error>> {
         assert!(id_type == IDT_VECTOR_ELF_UPLOAD || id_type == IDT_ASAM_UPLOAD || id_type == IDT_ASAM_NAME || id_type == IDT_ASCII || id_type == IDT_ASAM_EPK); // others not supported yet
 

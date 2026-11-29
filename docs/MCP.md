@@ -211,7 +211,7 @@ In MCP mode the existing options and the config file (`--config xcpclient.toml`)
 
 Logging goes to stderr in both modes, at the level given with `--log-level`. Hosts show or store the stderr of a stdio server (Claude Code: in its MCP log). In stdio mode stdout is redirected to stderr for the whole process, see 8.3.
 
-xcpclient is built with the MCP mode by default (cargo feature `mcp`). `cargo build --no-default-features` builds it without, the options do not exist then.
+xcpclient is built with the MCP mode by default (cargo feature `mcp`). `cargo build --no-default-features --features cli` builds it without, the options do not exist then.
 
 ### 4.2 Architecture
 
@@ -730,16 +730,16 @@ Step one, without any MCP code and without a change in behavior. **Done**: the c
 src/lib.rs                     exports also session, the writers and a2l_fix. main.rs uses the library, it has no modules of its own
                                except the test executor
 src/session/mod.rs             struct Session: owns XcpClient and the state. One method per step:
-                                 connect, disconnect, load_description,
+                                 connect, disconnect, load_a2l_with,
                                  find_parameters, read_parameter, write_parameter, upload_parameters, download_parameters,
                                  find_measurements, describe_measurement, start_measurement, stop_measurement
-src/session/description.rs     load_description: upload, create or load the A2L file, EPK check, event and segment check, fix
+src/session/description.rs     load_a2l_with: upload, create or load the A2L file, EPK check, event and segment check, fix
 src/session/default_event.rs   DefaultEvent (--default-event), moved from main.rs
 src/main.rs                    command line: parses Args, calls the Session methods in the fixed order, prints the results.
-                               The EPK mismatch prompt is a callback given to load_description
+                               The EPK mismatch prompt is a callback given to load_a2l_with
 ```
 
-Typed results and a `SessionError` are added in phase 1 where the tools need them, today `connect` and `load_description` only log what they find.
+Typed results and a `SessionError` are added in phase 1 where the tools need them, today `connect` and `load_a2l_with` only log what they find.
 
 Step two, the MCP mode. **Phase 1 done:**
 
@@ -767,7 +767,7 @@ src/session/mod.rs             start_measurement_of (names and additional writer
 
 ```
 src/session/actor/files.rs     the file operations of the actor: load A2L, create A2L, save and load parameters
-src/session/description.rs     build_description, shared by load_description and the new create_a2l_file, which writes an A2L file
+src/session/description.rs     build_description, shared by load_a2l_with and the new create_a2l_file, which writes an A2L file
                                without changing the description of the session. The EPK of an ELF file is compared with the target
 src/log_capture.rs             CaptureLogger: the warnings and errors logged while a tool runs are appended to its result.
                                Warnings about single variables of an ELF file are counted by reason
@@ -775,7 +775,7 @@ src/log_capture.rs             CaptureLogger: the warnings and errors logged whi
 
 A sample window is answered when it is over: the actor keeps the reply and goes on serving commands, it wakes up at the end of the window. The MCP tool waits for the reply and for the cancellation of the request at the same time.
 
-The actor replies with text (`Result<String, String>`), which the MCP layer passes on. The data behind it is typed (`TargetInfo`, `DescriptionInfo`, `ParameterInfo`, `XcpMeasurementInfo` in the session and the XCP client), the formatting is in `actor.rs`. A typed reply for `structuredContent` (open decision 6) would be a change in these two files.
+The actor replies with text (`Result<String, String>`), which the MCP layer passes on. The data behind it is typed (`TargetInfo`, `A2lInfo`, `ParameterInfo`, `XcpMeasurementInfo` in the session and the XCP client), the formatting is in `actor.rs`. A typed reply for `structuredContent` (open decision 6) would be a change in these two files.
 
 ### 8.3 What a long running server needs from the existing code
 
@@ -789,7 +789,7 @@ The actor replies with text (`Result<String, String>`), which the MCP layer pass
 | Errors | `Box<dyn Error>`, which is not `Send` | **Done, differently.** The session keeps `Box<dyn Error>`. The actor runs on its own thread with a single threaded runtime, so nothing has to be `Send`, and converts errors to text at its boundary. The messages for the model are written in the actor. A typed `SessionError` was not needed |
 | Measurement stop | `XcpClient::stop_measurement` returned before the DAQ decoder was stopped, if the receive task had terminated: the files stayed open | **Done.** The decoder is always stopped. For a lost connection the measurement is completed locally without commands (`abort_measurement`) |
 | Lost connection | Not detected, `is_connected` is a flag of the client | **Done.** When an XCP command of a tool fails, the actor sends `GET_STATUS`. No response: the session is dropped, the state is `disconnected` with the reason (4.6). This costs a second command timeout, a lost target is reported after 6 s |
-| EPK mismatch | Interactive prompt on stdin, or `--yes` | **Done.** A callback of `Session::load_description`, the prompt is in `main.rs`, the actor decides by `accept_epk_mismatch` |
+| EPK mismatch | Interactive prompt on stdin, or `--yes` | **Done.** A callback of `Session::load_a2l_with`, the prompt is in `main.rs`, the actor decides by `accept_epk_mismatch` |
 | Calibration objects | `calibration_object_list` only grew, `create_calibration_object` pushed a new object on every call | **Done.** The object of a characteristic is replaced when it is accessed again |
 | Reconnect | One connect per process | **Done.** The actor creates a `Session` with its `XcpClient` per connect and drops it at disconnect, the receive task ends with it |
 | Shutdown | Disconnect at the end of `xcp_client()` | **Done** for stdio: stdin closed, SIGTERM and Ctrl-C end `run_stdio`. The actor closes an open sample window, stops a running recording, completes its files and disconnects (R9). With a tool call still open when stdin is closed, the SDK waits about 5 s before it ends |

@@ -20,6 +20,31 @@ fn partial_upload_path(path: &std::path::Path) -> std::path::PathBuf {
     path.with_file_name(file_name)
 }
 
+/// The A2ML description of XCP, A2L files of XCPlite include it by name
+const XCP_104_AML: &str = include_str!("../../XCP_104.aml");
+const XCP_104_AML_NAME: &str = "XCP_104.aml";
+
+/// Write XCP_104.aml into the directory of an A2L file, if it is not there
+/// An A2L file of XCPlite includes it by name and the A2L reader looks for it next to the A2L file. An existing file is never replaced
+/// Returns the path of the file if it was written
+pub fn provide_aml(a2l_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let directory = a2l_path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let aml_path = directory.join(XCP_104_AML_NAME);
+    if aml_path.exists() {
+        return None;
+    }
+    match std::fs::write(&aml_path, XCP_104_AML) {
+        Ok(()) => {
+            info!("{} written, it is included by A2L files of XCPlite", aml_path.display());
+            Some(aml_path)
+        }
+        Err(e) => {
+            warn!("Could not write {}: {}", aml_path.display(), e);
+            None
+        }
+    }
+}
+
 impl XcpClient {
     //-------------------------------------------------------------------------------------------------
     // Upload of a file
@@ -60,12 +85,12 @@ impl XcpClient {
     //-------------------------------------------------------------------------------------------------
     // ELF upload
 
+    /// Upload the ELF file of the target (GET_ID with the id type of XCPlite for the ELF file) and write it to a file
     pub async fn upload_elf_file<P: AsRef<std::path::Path>>(&mut self, elf_path: &P) -> Result<(), Box<dyn Error>> {
         // Send XCP GET_ID IDT_VECTOR_ELF_UPLOAD command to set MTA
         let (file_size, _) = self.get_id(IDT_VECTOR_ELF_UPLOAD).await?;
         if file_size == 0 {
-            error!("ELF file not available, GET_ID returned size 0");
-            return Err(Box::new(XcpError::new(ERROR_GENERIC, CC_GET_ID)) as Box<dyn Error>);
+            return Err("ELF file not available on the target, GET_ID returned size 0".into());
         }
 
         // Check if the ELF file already exists and warn about overwriting
@@ -84,12 +109,12 @@ impl XcpClient {
     //-------------------------------------------------------------------------------------------------
     // A2L upload
 
+    /// Upload the A2L file of the target (GET_ID 4) and write it to a file
     pub async fn upload_a2l_file<P: AsRef<std::path::Path>>(&mut self, a2l_path: &P) -> Result<(), Box<dyn Error>> {
         // Send XCP GET_ID 4 command to set MTA
         let (file_size, _) = self.get_id(IDT_ASAM_UPLOAD).await?;
         if file_size == 0 {
-            error!("A2L file not available, GET_ID 4 returned size 0");
-            return Err(Box::new(XcpError::new(ERROR_GENERIC, CC_GET_ID)) as Box<dyn Error>);
+            return Err("A2L file not available on the target, GET_ID 4 returned size 0".into());
         }
 
         // Check if the A2L file already exists and warn about overwriting
@@ -105,10 +130,11 @@ impl XcpClient {
         Ok(())
     }
 
-    // Get the A2L via XCP upload and GET_ID4 (IDT_ASAM_UPLOAD) and load it into the registry
+    /// Upload the A2L file of the target, write it to a file and load it into a registry
     pub async fn upload_a2l_into_registry<P: AsRef<std::path::Path>>(&mut self, a2l_path: &P, reg: &mut xcp_registry::Registry) -> Result<(), Box<dyn Error>> {
         // Upload the A2L file
         self.upload_a2l_file(&a2l_path).await?;
+        provide_aml(a2l_path.as_ref());
 
         // Load the A2L file into the registry
         // @@@@ TODO xcp_client does not support arrays, instances and typedefs yet, flatten the registry and mangle the names
@@ -122,8 +148,13 @@ impl XcpClient {
         Ok(())
     }
 
-    // Get the A2L via XCP upload and GET_ID4 (IDT_ASAM_UPLOAD) and load it into the registry
+    /// Load an A2L file into a registry
     pub fn load_a2l_file_into_registry<P: AsRef<std::path::Path>>(&mut self, a2l_path: &P, reg: &mut xcp_registry::Registry) -> Result<(), Box<dyn Error>> {
+        // Not for a file which does not exist, the load fails then
+        if a2l_path.as_ref().exists() {
+            provide_aml(a2l_path.as_ref());
+        }
+
         // Load the A2L file into the registry
         // @@@@ TODO xcp_client does not support arrays, instances and typedefs yet, flatten the registry and mangle the names
         reg.load_a2l(&a2l_path, true, true, true, true)?;
@@ -136,6 +167,7 @@ impl XcpClient {
         Ok(())
     }
 
+    /// EPK from the registry, None if no registry is set
     pub fn get_epk(&self) -> Option<&str> {
         self.registry.as_ref().map(|r| r.application.get_version())
     }
@@ -143,6 +175,7 @@ impl XcpClient {
     //------------------------------------------------------------------------
     // Get event and segment information from XCP server and add to registry
 
+    /// Read the events and calibration segments from the XCP server and add them to a registry
     pub async fn get_event_segment_info(&mut self, reg: &mut xcp_registry::Registry) -> Result<(), Box<dyn Error>> {
         info!("Reading event and segment information from connected XCP server:");
 
@@ -173,8 +206,9 @@ impl XcpClient {
     // Registry
     // Get a list of available measurement and calibration object names from registry matching a regular expression
 
-    pub fn get_registry(&self) -> &xcp_registry::Registry {
-        self.registry.as_ref().unwrap()
+    /// The registry set with set_registry, None if none is set
+    pub fn get_registry(&self) -> Option<&xcp_registry::Registry> {
+        self.registry.as_ref()
     }
 
     /// Number of measurable objects and of calibration objects in a registry
@@ -244,11 +278,58 @@ mod tests {
 
         // Not connected, the first UPLOAD command fails
         let addr: SocketAddr = "127.0.0.1:5555".parse().unwrap();
-        let mut client = XcpClient::new("UDP", addr, addr, 0);
+        let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
         client.max_cto_size = 248;
         assert!(client.upload_to_file(&path, 1000).await.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "content");
         assert!(!partial_upload_path(&path).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // XCP_104.aml is written next to an A2L file once, an existing file is kept as it is
+    #[test]
+    fn test_provide_aml() {
+        let dir = std::env::temp_dir().join(format!("xcpclient-test-provide-aml-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a2l_path = dir.join("hello_xcp_V2.3.a2l");
+        let aml_path = dir.join(XCP_104_AML_NAME);
+
+        assert_eq!(provide_aml(&a2l_path), Some(aml_path.clone()));
+        assert_eq!(std::fs::read_to_string(&aml_path).unwrap(), XCP_104_AML);
+        assert_eq!(provide_aml(&a2l_path), None);
+
+        std::fs::write(&aml_path, "other content").unwrap();
+        assert_eq!(provide_aml(&a2l_path), None);
+        assert_eq!(std::fs::read_to_string(&aml_path).unwrap(), "other content");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Loading an A2L file which includes XCP_104.aml puts the file next to it, nothing is written for a file which does not exist
+    #[test]
+    fn test_load_a2l_file_provides_aml() {
+        let dir = std::env::temp_dir().join(format!("xcpclient-test-load-aml-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a2l_path = dir.join("test.a2l");
+        let aml_path = dir.join(XCP_104_AML_NAME);
+        let addr: SocketAddr = "127.0.0.1:5555".parse().unwrap();
+        let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
+
+        let mut reg = xcp_registry::Registry::new();
+        assert!(client.load_a2l_file_into_registry(&a2l_path, &mut reg).is_err());
+        assert!(!aml_path.exists());
+
+        // The registry writes the include by default
+        let mut written = xcp_registry::Registry::new();
+        written.application.set_info("test", "-", 0);
+        written.write_a2l(&a2l_path, "test", "test", "", "test", "XCPLITE__ACSDD", false).unwrap();
+        assert!(std::fs::read_to_string(&a2l_path).unwrap().contains("/include \"XCP_104.aml\""));
+        assert!(!aml_path.exists());
+
+        let mut reg = xcp_registry::Registry::new();
+        client.load_a2l_file_into_registry(&a2l_path, &mut reg).unwrap();
+        assert!(aml_path.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

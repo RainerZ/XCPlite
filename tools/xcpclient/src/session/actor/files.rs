@@ -21,7 +21,8 @@ use log::{debug, error, info, trace, warn};
 
 use super::{NOT_CONNECTED, SessionActor, TransportProtocol, format_size};
 use crate::log_capture;
-use crate::session::{DefaultEvent, DescriptionInfo, DescriptionOptions, DescriptionSource, EpkCheck, Session, a2l_file_path, parse_dest_addr};
+use crate::session::{A2lInfo, A2lOptions, A2lSource, DefaultEvent, EpkCheck, Session, a2l_file_path, parse_dest_addr};
+use crate::xcp_client::provide_aml;
 
 //------------------------------------------------------------------------
 // Requests
@@ -80,32 +81,12 @@ fn relevant_warnings(warnings: Vec<String>, error: Option<&str>) -> Vec<String> 
     warnings
         .into_iter()
         .filter(|w| !w.starts_with("Warning: Overwriting existing A2L file"))
-        .filter(|w| error.is_none_or(|e| !w.ends_with(e) && !w.starts_with("Error: EPK mismatch")))
+        .filter(|w| error.is_none_or(|e| !w.ends_with(e) && !w.starts_with("Warning: EPK mismatch")))
         .collect()
 }
 
-// An A2L file of XCPlite includes the A2ML description of XCP by name, it has to be next to the A2L file
-// Write it into the directory of the A2L file, if it is not there. Returns a note for the result if it was written
-fn provide_aml(a2l_path: &Path) -> Option<String> {
-    let directory = a2l_path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let aml_path = directory.join(super::XCP_104_AML_NAME);
-    if aml_path.exists() {
-        return None;
-    }
-    match std::fs::write(&aml_path, super::XCP_104_AML) {
-        Ok(()) => {
-            info!("{} written, it is included by A2L files of XCPlite", aml_path.display());
-            Some(format!("{} written, the A2L file includes it.", aml_path.display()))
-        }
-        Err(e) => {
-            warn!("Could not write {}: {}", aml_path.display(), e);
-            None
-        }
-    }
-}
-
 // What the EPK check of a created A2L file found, as a sentence, empty if there was nothing to compare
-fn epk_check_text(info: &DescriptionInfo) -> &'static str {
+fn epk_check_text(info: &A2lInfo) -> &'static str {
     match info.epk_check {
         EpkCheck::Match => " The EPK of the ELF file matches the target.",
         EpkCheck::MismatchAccepted => " The EPK of the ELF file DIFFERS from the EPK of the target (accepted), addresses may be wrong for this target.",
@@ -128,7 +109,7 @@ impl SessionActor {
 
     // The options to load the description, from the request and the defaults
     // A2L file given: load it. ELF file given: create the A2L file from it. Neither: upload the A2L file from the target
-    pub(super) fn description_options(&self, request: &LoadA2lRequest) -> Result<DescriptionOptions, String> {
+    pub(super) fn description_options(&self, request: &LoadA2lRequest) -> Result<A2lOptions, String> {
         let default_event = match &request.default_event {
             Some(event) => Some(event.parse::<DefaultEvent>()?),
             None => self.defaults.default_event.clone(),
@@ -146,7 +127,7 @@ impl SessionActor {
             .or_else(|| if explicit { None } else { Some(self.defaults.elf.clone()) })
             .filter(not_empty);
         // An A2L file which gets the name of the target is written to the directory of the session, not to the working directory
-        let mut options = DescriptionOptions {
+        let mut options = A2lOptions {
             default_event,
             a2l_dir: self.defaults.file_dir.to_string_lossy().into_owned(),
             ..Default::default()
@@ -166,7 +147,7 @@ impl SessionActor {
 
     // The decision about an EPK mismatch between a file and the target: accepted by the request, or an error which says how
     // to accept it. file is what has the other EPK ("A2L file", "ELF file"), tool is the tool to call again
-    fn confirm_epk_mismatch(accept: bool, file: &'static str, tool: &'static str) -> impl Fn(&str, &str) -> Result<(), Box<dyn std::error::Error>> {
+    fn confirm_epk_mismatch(accept: bool, file: &'static str, tool: &'static str) -> impl Fn(&str, &str) -> crate::Result<()> {
         move |file_epk: &str, ecu_epk: &str| {
             if accept {
                 Ok(())
@@ -190,18 +171,13 @@ impl SessionActor {
             // The A2L file is written: with the name of the target into the directory of the session, or to the given name
             let file_dir = &self.defaults.file_dir;
             std::fs::create_dir_all(file_dir).map_err(|e| format!("Could not create the directory '{}' for the A2L file: {}", file_dir.display(), e))?;
-            if options.a2l.is_empty() {
-                provide_aml(&file_dir.join("a2l"));
-            } else {
-                provide_aml(&a2l_file_path(&options.a2l));
-            }
         }
         let confirm = Self::confirm_epk_mismatch(request.accept_epk_mismatch, if options.create_a2l { "ELF file" } else { "A2L file" }, tool);
         let Some(session) = self.session.as_mut() else {
             return Err(NOT_CONNECTED.to_string());
         };
         log_capture::begin();
-        let result = session.load_description(&options, confirm).await;
+        let result = session.load_a2l_with(&options, confirm).await;
         let warnings = log_capture::end();
         match result {
             Ok(()) => Ok(relevant_warnings(warnings, None)),
@@ -259,7 +235,7 @@ impl SessionActor {
             Some(event) => Some(event.parse::<DefaultEvent>()?),
             None => self.defaults.default_event.clone(),
         };
-        let options = DescriptionOptions {
+        let options = A2lOptions {
             a2l: request.a2l.clone(),
             elf: request.elf.clone(),
             create_a2l: !request.template,
@@ -273,7 +249,11 @@ impl SessionActor {
         };
 
         // The A2ML description the A2L file includes, if it is not embedded
-        let aml_note = if request.embed_aml { None } else { provide_aml(&a2l_path) };
+        let aml_note = if request.embed_aml {
+            None
+        } else {
+            provide_aml(&a2l_path).map(|aml_path| format!("{} written, the A2L file includes it.", aml_path.display()))
+        };
 
         // With the event and segment information of the connected target, or offline
         let online = self.session.is_some() && !request.offline;
@@ -287,7 +267,7 @@ impl SessionActor {
                 // A session which is not connected, its target address is written to the A2L file as the address of the XCP server
                 let protocol = self.defaults.protocol.unwrap_or(TransportProtocol::Udp);
                 let dest_addr = parse_dest_addr(&self.defaults.dest_addr, self.defaults.port).unwrap_or_else(|_| ([127, 0, 0, 1], self.defaults.port).into());
-                let mut offline = Session::new(protocol.as_str(), dest_addr, self.defaults.bind_addr, 0);
+                let mut offline = Session::new(protocol, dest_addr);
                 offline.create_a2l_file(&options, |_: &str, _: &str| Ok(())).await
             }
         };
@@ -299,7 +279,7 @@ impl SessionActor {
                     (Some(session), true) => format!("with the events and calibration segments of {}", session.target_info().name_and_address()),
                     _ => "offline, from the ELF file only".to_string(),
                 };
-                debug_assert!(info.source == DescriptionSource::Created);
+                debug_assert!(info.source == A2lSource::Created);
                 Ok(format!(
                     "A2L file {} created from {} ({}){}: {} events, {} calibration segments, {} signals, {} parameters.{}{}{}",
                     info.a2l_path.display(),
@@ -382,7 +362,7 @@ impl SessionActor {
             let directory = std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default();
             return Err(format!("File '{}' not found. File names are relative to the working directory {}", file, directory));
         }
-        let total = session.description().map(|d| d.segments).unwrap_or(0);
+        let total = session.a2l_info().map(|d| d.segments).unwrap_or(0);
         log_capture::begin();
         let result = session.download_parameters(&file).await;
         let warnings = log_capture::end();
@@ -437,7 +417,7 @@ mod tests {
             vec![
                 "Warning: No xcp_meta section found".to_string(),
                 "Warning: Overwriting existing A2L file: x.a2l".to_string(),
-                "Error: EPK mismatch: A2L file 'x.a2l' has EPK 'a', target reports EPK 'b'. Addresses may be wrong.".to_string(),
+                "Warning: EPK mismatch: A2L file 'x.a2l' has EPK 'a', target reports EPK 'b'. Addresses may be wrong.".to_string(),
                 "Error: Could not load x".to_string(),
             ]
         };

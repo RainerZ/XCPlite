@@ -5,7 +5,8 @@
 // that nothing but MCP messages is written to stdout, the tool list and the tool errors of a server which is not connected.
 // The tools with a target are tested by hand or by a script against an XCPlite example, see docs/MCP.md.
 
-#![cfg(feature = "mcp")]
+// The tests start the command line tool
+#![cfg(all(feature = "mcp", feature = "cli"))]
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};

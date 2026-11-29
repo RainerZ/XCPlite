@@ -48,7 +48,6 @@ try:
     mcp.call("xcp_load_a2l", contains=["Description loaded.", "uploaded from the target"])
     a2l = uploaded_a2l()
     shutil.copy(a2l, CLI / "copy.a2l")
-    shutil.copy(CACHE / "XCP_104.aml", CLI)
     epk = mcp.call("xcp_status").split("EPK: ")[1].split("\n")[0].split(",")[0]
     (CLI / "other.a2l").write_text(a2l.read_text().replace(epk, "V9.9"))
     mcp.call("xcp_load_a2l", {"a2l": "copy.a2l"}, contains=["copy.a2l (loaded from file)", "matches the A2L file"])

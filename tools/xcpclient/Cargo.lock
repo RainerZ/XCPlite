@@ -93,12 +93,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
 name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -737,12 +731,6 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "lazy_static"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
@@ -1614,7 +1602,6 @@ dependencies = [
 name = "xcpclient"
 version = "4.3.0"
 dependencies = [
- "anyhow",
  "byteorder",
  "bytes",
  "chrono",
@@ -1626,7 +1613,6 @@ dependencies = [
  "gimli",
  "ihex",
  "indexmap",
- "lazy_static",
  "libc",
  "log",
  "mcap",

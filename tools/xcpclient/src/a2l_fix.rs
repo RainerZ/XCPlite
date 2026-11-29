@@ -160,7 +160,12 @@ pub fn rewrite_a2l_file(
     let mut reg = Registry::new();
     reg.set_flatten_typedefs_mode(false);
     reg.set_prefix_names_mode(false);
-    reg.set_a2ml_mode(if embed_aml || a2l_text.contains("/begin A2ML") { McA2mlMode::Embed } else { McA2mlMode::Include });
+    let embedded = a2l_text.contains("/begin A2ML");
+    reg.set_a2ml_mode(if embed_aml || embedded { McA2mlMode::Embed } else { McA2mlMode::Include });
+    // A file without embedded A2ML description includes XCP_104.aml
+    if !embedded {
+        crate::xcp_client::provide_aml(a2l_path);
+    }
     reg.load_a2l(&a2l_path, false, true, false, false)?;
     apply_mappings(&mut reg, event_mapping, seg_mapping, project_no.as_deref());
 

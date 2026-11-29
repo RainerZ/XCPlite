@@ -38,6 +38,7 @@ const RECORD_ID_SIZE: usize = 2;
 const RECORD_TIME_SIZE: usize = 8;
 const RECORD_HEADER_SIZE: usize = RECORD_ID_SIZE + RECORD_TIME_SIZE;
 
+/// Writes measurement data to an ASAM MDF 4.1 file
 pub struct MdfWriter<W: Write + Seek + Send> {
     writer: W,
     ecu_name: String,
@@ -58,6 +59,7 @@ impl MdfWriter<io::BufWriter<std::fs::File>> {
 }
 
 impl<W: Write + Seek + Send> MdfWriter<W> {
+    /// A writer to any seekable output
     pub fn new(writer: W) -> Self {
         MdfWriter {
             writer,

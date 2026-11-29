@@ -14,18 +14,21 @@ use crate::daq_writer::{DaqLayout, DaqSample, DaqWriter};
 // Number of array elements printed
 const CONSOLE_ARRAY_ELEMENTS: usize = 16;
 
+/// Prints measurement data as text: one line per sample, then one line per signal with its physical value and unit
 pub struct ConsoleWriter<W: Write + Send> {
     writer: W,
     last_time_ns: Vec<u64>, // Last timestamp of each DAQ list
 }
 
 impl ConsoleWriter<io::Stdout> {
+    /// A writer to stdout
     pub fn stdout() -> Self {
         ConsoleWriter::new(io::stdout())
     }
 }
 
 impl<W: Write + Send> ConsoleWriter<W> {
+    /// A writer to any output
     pub fn new(writer: W) -> Self {
         ConsoleWriter { writer, last_time_ns: Vec::new() }
     }

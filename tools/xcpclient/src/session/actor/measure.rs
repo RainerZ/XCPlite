@@ -337,9 +337,11 @@ impl SessionActor {
                 return Err(skipped.join("\n"));
             }
             let writer = Box::new(self.values.writer());
-            match session.start_measurement_of(list.clone(), &MeasurementOptions::default(), vec![writer]).await {
-                Ok(true) => {}
-                Ok(false) => return Err(format!("None of the signals can be measured.\n{}", skipped.join("\n")).trim_end().to_string()),
+            match session.start_measurement_with(list.clone(), &MeasurementOptions::default(), vec![writer]).await {
+                Ok(()) => {}
+                Err(crate::Error::NothingToMeasure) => {
+                    return Err(format!("None of the signals can be measured.\n{}", skipped.join("\n")).trim_end().to_string());
+                }
                 Err(e) => {
                     let e = e.to_string();
                     if !session.check_connection().await {
@@ -469,9 +471,9 @@ impl SessionActor {
         }
 
         let writer = Box::new(self.values.writer());
-        match session.start_measurement_of(list, &options, vec![writer]).await {
-            Ok(true) => {}
-            Ok(false) => return Err("None of the signals can be measured.".to_string()),
+        match session.start_measurement_with(list, &options, vec![writer]).await {
+            Ok(()) => {}
+            Err(crate::Error::NothingToMeasure) => return Err("None of the signals can be measured.".to_string()),
             Err(e) => {
                 let e = e.to_string();
                 if !session.check_connection().await {

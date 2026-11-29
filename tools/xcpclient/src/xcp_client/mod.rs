@@ -1,3 +1,7 @@
+//! Low level XCP client: XCP commands, calibration and measurement objects, DAQ setup and decoding.
+//!
+//! [`Session`](crate::Session) is built on it and is the level to use. This module changes more often.
+
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // Module xcp_client
 // Simplified, quick and dirty implementation of an UDP XCP client for integration testing
@@ -15,6 +19,8 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 use tokio::time::Duration;
 
+// The constants and command names of the XCP specification have no doc comment each
+#[allow(missing_docs)]
 pub mod xcp;
 use xcp::*;
 
@@ -25,6 +31,7 @@ mod decoder;
 pub use decoder::*;
 
 mod a2l;
+pub use a2l::provide_aml;
 mod cal;
 mod daq;
 pub use daq::XcpMeasurementInfo;
@@ -34,11 +41,11 @@ mod transport;
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // XCP Parameters
 
-pub const CMD_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const CMD_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Error for an XCP server which xcpclient does not support
 /// xcpclient is a test client for XCPlite, protocol settings other than those of XCPlite are rejected
-pub fn unsupported_server(reason: &str) -> Box<dyn std::error::Error> {
+pub(crate) fn unsupported_server(reason: &str) -> Box<dyn std::error::Error> {
     format!("XCP server not supported by xcpclient: {}", reason).into()
 }
 
@@ -46,7 +53,7 @@ pub fn unsupported_server(reason: &str) -> Box<dyn std::error::Error> {
 // Type to control the receive task sent over the receive task control channel
 
 #[derive(Debug, Copy, Clone)]
-pub struct XcpTaskControl {
+pub(crate) struct XcpTaskControl {
     running: bool,
     connected: bool,
 }
@@ -61,18 +68,30 @@ impl XcpTaskControl {
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // Information about the XCP server, from the CONNECT, GET_VERSION, GET_COMM_MODE_INFO, GET_DAQ_PROCESSOR_INFO and GET_PAG_PROCESSOR_INFO commands
 
+/// Properties of the XCP server, read at connect
 #[derive(Debug, Clone, Copy)]
 pub struct XcpConnectInfo {
+    /// Resources of the XCP server, bits: 0x01 CAL, 0x04 DAQ, 0x08 STIM, 0x10 PGM
     pub resources: u8,
+    /// COMM_MODE_BASIC of the CONNECT response
     pub comm_mode_basic: u8,
+    /// COMM_MODE_OPTIONAL of the GET_COMM_MODE_INFO response
     pub comm_mode_optional: u8,
+    /// MAX_CTO, the maximum size of a command packet
     pub max_cto_size: u8,
+    /// MAX_DTO, the maximum size of a data packet
     pub max_dto_size: u16,
+    /// Version of the protocol layer, major version in the high byte
     pub protocol_version: u16,
+    /// Version of the transport layer, major version in the high byte
     pub transport_layer_version: u16,
+    /// Version of the XCP driver of the target
     pub driver_version: u8,
+    /// Number of calibration segments, 0 if the XCP server does not report them
     pub max_segments: u8,
+    /// Number of events
     pub max_events: u16,
+    /// The XCP server can freeze calibration segments
     pub freeze_supported: bool,
 }
 
@@ -149,10 +168,34 @@ impl XcpSocket {
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // XcpClient
 
+/// Transport protocol of XCP on Ethernet
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportProtocol {
+    /// XCP on UDP
+    Udp,
+    /// XCP on TCP
+    Tcp,
+}
+
+impl TransportProtocol {
+    /// Protocol name as it is written to an A2L file: "UDP" or "TCP"
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TransportProtocol::Udp => "UDP",
+            TransportProtocol::Tcp => "TCP",
+        }
+    }
+}
+
+impl std::fmt::Display for TransportProtocol {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// XCP client
 pub struct XcpClient {
-    protocol: &'static str,
-    baud_rate: u32,
+    protocol: TransportProtocol,
     bind_addr: SocketAddr,
     dest_addr: SocketAddr,
 
@@ -198,13 +241,13 @@ impl XcpClient {
     //------------------------------------------------------------------------
     // new
     //
+    /// Create a client, not connected
     #[allow(clippy::type_complexity)]
-    pub fn new(protocol: &'static str, dest_addr: SocketAddr, bind_addr: SocketAddr, baud_rate: u32) -> XcpClient {
+    pub fn new(protocol: TransportProtocol, dest_addr: SocketAddr, bind_addr: SocketAddr) -> XcpClient {
         XcpClient {
             protocol,
             bind_addr,
             dest_addr,
-            baud_rate,
             socket: None,
             receive_task: None,
             rx_cmd_resp: None,
@@ -235,11 +278,17 @@ impl XcpClient {
         }
     }
 
+    /// Set the local address of the UDP socket, before the connect
+    pub fn set_bind_addr(&mut self, bind_addr: SocketAddr) {
+        self.bind_addr = bind_addr;
+    }
+
     /// Set the event id used for the DAQ measurement of objects without a fixed event (global variables)
     pub fn set_default_event(&mut self, event: Option<u16>) {
         self.default_event = event;
     }
 
+    /// Set the registry with the measurement and calibration objects of the target
     pub fn set_registry(&mut self, registry: xcp_registry::Registry) {
         self.registry = Some(registry);
     }
