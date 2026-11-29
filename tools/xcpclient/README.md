@@ -7,10 +7,11 @@ XCP client v4.x for testing XCP servers and managing A2L and HEX files. Changes 
 
 ## Scope
 
-xcpclient has two purposes:
+xcpclient has three purposes:
 
 - **Testing xcplib**: integration tests, test sequences, measurement and calibration from the command line and in scripts.
 - **Generating A2L files** for XCPlite applications: upload from the target or creation from ELF/DWARF debug information.
+- **Library** for own XCP clients for XCPlite targets, the command line tool is built on it, see [Library](#library).
 
 What it is not:
 
@@ -413,6 +414,47 @@ The target options (`--dest-addr`, `--port`, `--udp`/`--tcp`, `--a2l`, `--elf`, 
 
 The scope of xcpclient is the same in this mode, see [Scope](#scope).
 
+## Library
+
+xcpclient is also a Rust library for own XCP clients for XCPlite targets: test programs, calibration scripts, converters of measurement data or an own MCP server. A `Session` connects to a target, gets the A2L file (uploaded from the target, loaded from a file or created from an ELF file), reads and writes calibration parameters and measures signals, into MDF, MCAP, CSV or Perfetto files or into an own writer.
+
+The library API is not stable yet and may change with every version. The version number describes the command line tool.
+
+A program uses the library from a clone of the XCPlite repository. The methods of a `Session` are `async`, the program needs a tokio runtime:
+
+```toml
+[dependencies]
+xcpclient = { path = "<XCPlite>/tools/xcpclient", default-features = false }
+tokio = { version = "1", features = ["full"] }
+```
+
+The cargo features `cli` (the command line tool with clap, figment and env_logger) and `mcp` (the MCP server mode) are on by default. `default-features = false` leaves both out, `features = ["mcp"]` keeps `xcpclient::mcp::run` for an own MCP server.
+
+The API documentation is built with `cargo doc --no-deps --open` in `tools/xcpclient`, its first page shows a short program.
+
+### Example programs
+
+| Example | Shows | Target |
+|---|---|---|
+| [hello_xcp_client](examples/hello_xcp_client.rs) | Connect, upload the A2L file, read and write a parameter, measure a signal | `hello_xcp`, `hello_xcp_cpp`, `c_demo`, `cpp_demo` |
+| [custom_writer](examples/custom_writer.rs) | An own measurement data writer which gets every sample, here to compute a cycle time | the same |
+| [a2l_from_elf](examples/a2l_from_elf.rs) | Create an A2L file from an ELF file and list its events, calibration segments, signals and parameters | none |
+| [elf_upload](examples/elf_upload.rs) | Upload the ELF file from the target, create the A2L file from it, then read a parameter and measure a signal | `no_a2l_demo` in the configuration `no_a2l`, on Linux |
+| [perfetto_trace](examples/perfetto_trace.rs) | Measure the spans of all contexts into a trace file and open it in the Perfetto UI in the default browser | `thread_context_demo` |
+| [mcp_server](examples/mcp_server.rs) | An own MCP server which can observe a target, but not change it | any, the server is started by an MCP host |
+
+```bash
+cd tools/xcpclient
+# Target on 127.0.0.1:5555 with UDP
+cargo run --example hello_xcp_client
+# No target
+cargo run --example a2l_from_elf fixtures/c_captures.elf
+# Target on another machine
+cargo run --example elf_upload 192.168.0.206
+```
+
+The comment at the top of each example describes its arguments and the target it fits.
+
 ## Build and Install
 
 ```bash
@@ -434,7 +476,7 @@ python3 tests/mcp/run_all.py
 ```
 
 
-## Examples
+## Command line examples
 
 ### List all calibration or measurement variables
 
@@ -658,3 +700,9 @@ The added signals are listed in the log and are not written to the CSV file. The
 - At least one sample of any event is needed every 2.147 s (with 1 ns ticks), otherwise the 64 bit
   timestamp is ambiguous.
 - Maybe add a `--raw` switch in xcpclient for unconverted values in console and CSV.
+
+
+## Open points
+
+- `--list-mea` without a connection to a target (`--offline`, A2L file created from an ELF file) marks every array with `array larger than one DAQ list can not be measured`, also a small one. The size limit comes from the connected target and is not known then. `Session::describe_measurement` of the library returns the same text.
+- The ELF reader logs items which it skips at level error (`No EPK in ELF file ..., segment 'epk' skipped`, `Failed to register variable ...`), although xcpclient goes on and ends with exit status 0. These should be warnings, an error is what ends xcpclient.
