@@ -21,11 +21,10 @@ What it is not:
 
 ## Features
 
-This tool can:
 - Connect to XCP on Ethernet servers via TCP or UDP and show information about the XCP protocol and the target ECU
 - Upload A2L or ELF files from XCP servers (GET_ID command)
 - Create A2L files from ELF/DWARF debug information including event and memory segment information obtained from the XCP server or from an ELF file
-- Create A2L file templates for from a XCPlite ELF/DWARF
+- Create A2L file templates from a XCPlite ELF/DWARF
 - Fix A2L files with event and memory segment information from the XCP server
 - Read and write calibration variables (CAL)
 - Upload (from target) and download (to target) binary files (Intel-HEX) with calibration segment data
@@ -39,421 +38,15 @@ This tool can:
 
 ## Offline A2L generation
 
-xcpclient contains the XCPlite specific ELF/DWARF to A2L generator: `xcpclient --create-a2l --elf <binary>` reads the markers the
-XCPlite instrumentation macros leave in the ELF file (events, calibration segments, trigger points, metadata) and the DWARF debug
-information, and writes a complete A2L file without any runtime A2L code in the application. The workflow, the rules for the
-application code, the naming of types and variables, the supported types and the diagnostics are described in
+xcpclient contains the XCPlite specific ELF/DWARF to A2L generator: `xcpclient --create-a2l --elf <binary>` reads the markers the XCPlite instrumentation macros leave in the ELF file (events, calibration segments, trigger points, metadata) and the DWARF debug information, and writes a complete A2L file without any runtime A2L code in the application. The workflow, the rules for the application code, the naming of types and variables, the supported types and the diagnostics are described in
 [docs/OFFLINE_A2L.md](../../docs/OFFLINE_A2L.md), the markers in [docs/TECHNICAL.md](../../docs/TECHNICAL.md#instrumentation-markers-for-offline-a2l-tools).
 
-The generator reads ELF files with DWARF debug information (Linux, QNX, embedded targets). macOS is not supported: executables built
-on macOS (Mach-O) contain no DWARF debug information, the macOS linker leaves it in the object files and in the `.dSYM` bundle.
-xcpclient rejects Mach-O files with an error message, generate the A2L file from a Linux build of the application instead.
+The generator reads ELF files with DWARF debug information (Linux, QNX, embedded targets). macOS and Windows are not supported.  
 
 xcpclient exits with status 1 on any error (connection failed, ELF or A2L file not found or not usable, test failed), so scripts can
 detect failures by the exit status.
 
 
-## Usage
-
-```text
-XCP client v4.3.0 for testing XCP servers and managing A2L and HEX files
-
-Usage: xcpclient [OPTIONS]
-
-Options:
-      --config <FILE>      Load arguments from a TOML config file
-      --log-level <LEVEL>  Program flow log level (Off=0, Error=1, Warn=2, Info=3, Debug=4, Trace=5) [default: 3]
-      --verbose <LEVEL>    ELF parsing log verbosity level [default: 0]
-  -y, --yes                Automatically confirm EPK mismatch and other safety warnings
-  -h, --help               Print help (see more with '--help')
-  -V, --version            Print version
-
-Connection:
-      --dest-addr <ADDR>     XCP server address (IP address or IP:port) [default: 127.0.0.1]
-      --port <PORT>          XCP server port number, used when --dest-addr has no port [default: 5555]
-      --bind-addr <ADDR>     Local bind address (IP address or IP:port) [default: 0.0.0.0]
-      --tcp                  Use TCP for XCP communication
-      --udp                  Use UDP for XCP communication
-      --connect-mode <MODE>  XCP connect mode [default: 0]
-      --offline              Force offline mode, no network communication
-
-A2L file:
-      --a2l <FILE>           Name of the A2L file
-      --upload-a2l           Upload the A2L file from the XCP server
-      --create-a2l           Create an A2L file from XCP server information and, with --elf or --upload-elf, from ELF
-                             debug information
-      --create-a2l-template  Create a minimal A2L template from XCP server event and memory segment information only
-      --fix-a2l              Correct event ids and calibration segment numbers of the given A2L file with XCP server
-                             information
-      --embed-aml            Embed the XCP A2ML description into a created A2L file, instead of including XCP_104.aml
-
-ELF file:
-      --upload-elf               Upload the ELF file from the XCP server
-      --elf <FILE>               Create an A2L file from the debug information of this ELF file
-      --elf-unit-limit <N>       Parse only compilation units <= n
-      --elf-unit-limit-min <N>   Parse only compilation units >= n [default: 0]
-      --elf-var-filter <REGEX>   Register only ELF variables whose names match this regex
-      --elf-skip-no-metadata     Skip ELF variables without metadata (XCP_UNIT, XCP_LIMITS, XCP_COMMENT)
-      --elf-unit-filter <REGEX>  Register only ELF variables from compilation units (source files) whose names match
-                                 this regex
-
-Calibration:
-      --bin <FILE>          Pathname of the parameter file (.bin or Intel-HEX .hex) for --upload-bin and --download-bin
-      --upload-bin          Upload the working page data of all calibration segments into a parameter file
-      --download-bin        Download the working page data of all calibration segments from a parameter file to the
-                            target
-      --list-cal <REGEX>    List the calibration variables in the A2L file matching this regex
-      --cal <NAME> <VALUE>  Set a calibration variable to a value
-
-Measurement:
-      --list-mea <REGEX>         List the measurement variables in the A2L file matching this regex
-      --mea <NAME>...            Measure these variables with DAQ, names separated by space or regular expressions (e.g.
-                                 ".*")
-      --default-event <ID|NAME>  Event for variables without a fixed event, given by event id or event name
-      --time <S>                 Measurement duration in s, 0 means infinite [default: 0]
-
-Measurement output files:
-      --csv <FILE>          Save measurement data to a CSV file instead of printing it to the console
-      --mdf <FILE>          Save measurement data to an ASAM MDF 4.1 file
-      --mcap <FILE>         Save measurement data to an MCAP file (https://mcap.dev)
-      --perfetto <FILE>     Save measurement data to a trace file for Perfetto (https://ui.perfetto.dev)
-      --trace-auto <LEVEL>  Trace signals added to the measurement with --perfetto [default: links] [possible values:
-                            off, context, links, all]
-
-Test:
-      --test  Execute a test sequence on the XCP server
-
-MCP server:
-      --mcp            Run as MCP server on stdin/stdout, offering the xcpclient functions as tools to an AI assistant
-      --mcp-read-only  Do not offer the tools which change the target (writing calibration parameters)
-      --mcp-dir <DIR>  Directory for the files the MCP server writes on its own
-```
-
-```text
-XCP client v4.3.0 for testing XCP servers and managing A2L and HEX files
-
-Usage: xcpclient [OPTIONS]
-
-Options:
-      --config <FILE>
-          Load arguments from a TOML config file
-          
-          Command-line arguments take precedence.
-
-      --log-level <LEVEL>
-          Program flow log level (Off=0, Error=1, Warn=2, Info=3, Debug=4, Trace=5)
-          
-          [default: 3]
-
-      --verbose <LEVEL>
-          ELF parsing log verbosity level
-          
-          [default: 0]
-
-  -y, --yes
-          Automatically confirm EPK mismatch and other safety warnings
-          
-          Use in scripts to suppress interactive prompts.
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-  -V, --version
-          Print version
-
-Connection:
-      --dest-addr <ADDR>
-          XCP server address (IP address or IP:port)
-          
-          If the port is omitted, --port is used.
-          
-          [default: 127.0.0.1]
-
-      --port <PORT>
-          XCP server port number, used when --dest-addr has no port
-          
-          [default: 5555]
-
-      --bind-addr <ADDR>
-          Local bind address (IP address or IP:port)
-          
-          If the port is omitted, the system assigns an available port.
-          
-          [default: 0.0.0.0]
-
-      --tcp
-          Use TCP for XCP communication
-
-      --udp
-          Use UDP for XCP communication
-
-      --connect-mode <MODE>
-          XCP connect mode
-          
-          [default: 0]
-
-      --offline
-          Force offline mode, no network communication
-          
-          The communication parameters are used to create the A2L file.
-
-A2L file:
-      --a2l <FILE>
-          Name of the A2L file
-          
-          If not specified, the A2L file name is read from the XCP server.
-
-      --upload-a2l
-          Upload the A2L file from the XCP server
-          
-          Requires that the XCP server supports GET_ID A2L upload.
-
-      --create-a2l
-          Create an A2L file from XCP server information and, with --elf or --upload-elf, from ELF debug information
-          
-          Events and memory segments are read from the XCP server, all visible measurement and calibration variables are
-          inserted from the ELF file if specified with --elf or --upload-elf. Requires that the XCP server supports the
-          GET_EVENT_INFO and GET_SEGMENT_INFO commands.
-
-      --create-a2l-template
-          Create a minimal A2L template from XCP server event and memory segment information only
-          
-          No variables or types are registered, the result is a skeleton A2L file. Requires that the XCP server supports
-          the GET_EVENT_INFO and GET_SEGMENT_INFO commands.
-
-      --fix-a2l
-          Correct event ids and calibration segment numbers of the given A2L file with XCP server information
-          
-          The A2L file is rewritten, the original is kept as <file>.a2l.bak. Only for A2L files created by xcpclient
-          (--elf and --create-a2l), typically generated offline without section registration. Requires that the XCP
-          server supports the GET_EVENT_INFO and GET_SEGMENT_INFO commands.
-
-      --embed-aml
-          Embed the XCP A2ML description into a created A2L file, instead of including XCP_104.aml
-          
-          Applies to A2L files created by xcpclient (--elf, --create-a2l, --create-a2l-template). The A2L file is
-          self-contained, XCP_104.aml is not needed next to it. --fix-a2l keeps an embedded A2ML description.
-
-ELF file:
-      --upload-elf
-          Upload the ELF file from the XCP server
-          
-          Requires that the XCP server supports the proprietary GET_ID ELF upload command.
-
-      --elf <FILE>
-          Create an A2L file from the debug information of this ELF file
-          
-          If connected to an XCP server, events and memory segments are read from the XCP server. ELF files with DWARF
-          debug information only (Linux, QNX, embedded targets), macOS Mach-O executables are not supported.
-
-      --elf-unit-limit <N>
-          Parse only compilation units <= n
-
-      --elf-unit-limit-min <N>
-          Parse only compilation units >= n
-          
-          [default: 0]
-
-      --elf-var-filter <REGEX>
-          Register only ELF variables whose names match this regex
-          
-          If not specified (or empty), all variables are registered.
-
-      --elf-skip-no-metadata
-          Skip ELF variables without metadata (XCP_UNIT, XCP_LIMITS, XCP_COMMENT)
-          
-          Only variables that have at least one metadata annotation are included in the A2L output.
-
-      --elf-unit-filter <REGEX>
-          Register only ELF variables from compilation units (source files) whose names match this regex
-          
-          If not specified (or empty), variables from all compilation units are registered.
-
-Calibration:
-      --bin <FILE>
-          Pathname of the parameter file (.bin or Intel-HEX .hex) for --upload-bin and --download-bin
-
-      --upload-bin
-          Upload the working page data of all calibration segments into a parameter file
-          
-          Requires that the XCP server supports GET_ID A2L upload. A .bin file is an XCPlite persistence file with the
-          event list and the context list (conv.contexts in the A2L file), a .hex file contains the segment data only.
-
-      --download-bin
-          Download the working page data of all calibration segments from a parameter file to the target
-
-      --list-cal <REGEX>
-          List the calibration variables in the A2L file matching this regex
-
-      --cal <NAME> <VALUE>
-          Set a calibration variable to a value
-
-Measurement:
-      --list-mea <REGEX>
-          List the measurement variables in the A2L file matching this regex
-
-      --mea <NAME>...
-          Measure these variables with DAQ, names separated by space or regular expressions (e.g. ".*")
-
-      --default-event <ID|NAME>
-          Event for variables without a fixed event, given by event id or event name
-          
-          Applies to global variables and static variables in functions without an event trigger. Used for their DAQ
-          measurement and assigned to them as default event when an A2L file is created from an ELF file. An event name
-          is looked up in the event list (from the XCP server, the ELF file or the A2L file), xcpclient aborts when it
-          is not found. If not specified, such variables get no event and can not be measured with xcpclient.
-
-      --time <S>
-          Measurement duration in s, 0 means infinite
-          
-          [default: 0]
-
-Measurement output files:
-      --csv <FILE>
-          Save measurement data to a CSV file instead of printing it to the console
-          
-          CSV format: time_ns,daq,name,value,unit (one row per measurement sample). Values are physical values (factor
-          and offset applied), the value of an enum is its label.
-
-      --mdf <FILE>
-          Save measurement data to an ASAM MDF 4.1 file
-          
-          One channel group per DAQ list, the payload of the DAQ packets is stored as received. Values are raw values,
-          the MDF file contains the conversions (factor and offset, enum labels) and units. May be combined with --csv,
-          --mcap and --perfetto.
-
-      --mcap <FILE>
-          Save measurement data to an MCAP file (https://mcap.dev)
-          
-          One channel per DAQ list, the topic is the event name, the payload of the DAQ packets is stored as received,
-          as ros1 messages. Values are raw values, MCAP has no conversions or units, they are in the comments of the
-          message definitions and in the channel metadata. May be combined with --csv, --mdf and --perfetto.
-
-      --perfetto <FILE>
-          Save measurement data to a trace file for Perfetto (https://ui.perfetto.dev)
-          
-          Chrome Trace Event JSON format. Spans (DaqSpan) are slices in a track per context and thread, numeric signals
-          are counter tracks, enum signals are state tracks, span links (xcp::LinkSpan) are flows (arrows) from the
-          producer span to the consumer span. The span and link signals of the contexts needed for the trace are added
-          to the measurement, see --trace-auto. May be combined with --csv, the added signals are not written to the CSV
-          file.
-
-      --trace-auto <LEVEL>
-          Trace signals added to the measurement with --perfetto
-          
-          off: none, only hints which signals are missing.
-          
-          context: the spans of the contexts of the measured signals.
-          
-          links: also the span links of these contexts and, if there are any, the spans of all contexts as possible
-          producers.
-          
-          all: the spans and span links of all contexts.
-          
-          The context of a signal is the prefix of its name or of the name of its event (<context>.<name>).
-          
-          [default: links]
-          [possible values: off, context, links, all]
-
-Test:
-      --test
-          Execute a test sequence on the XCP server
-          
-          If there is a calibration segment named params (see daq_test, c_demo), a calibration consistency test is
-          performed.
-
-MCP server:
-      --mcp
-          Run as MCP server on stdin/stdout, offering the xcpclient functions as tools to an AI assistant
-          
-          The MCP host starts xcpclient with this option, xcpclient keeps the connection to the target between the tool
-          calls, see docs/MCP.md. --dest-addr, --port, --udp/--tcp, --bind-addr, --a2l, --elf and --default-event are
-          the defaults of the connect tool. Log output goes to stderr.
-
-      --mcp-read-only
-          Do not offer the tools which change the target (writing calibration parameters)
-
-      --mcp-dir <DIR>
-          Directory for the files the MCP server writes on its own
-          
-          These are the A2L file uploaded from the target, XCP_104.aml and an A2L file created from an ELF file without
-          a given name. Default is the cache directory of the user for xcpclient, never the working directory, where an
-          XCPlite application started in the same directory writes its A2L file.
-```
-
-
-## MCP server mode
-
-With `--mcp`, xcpclient is a server for the Model Context Protocol (MCP): an AI assistant such as Claude Code operates the target in natural language ("connect to 192.168.0.206", "what is counter_max", "set it to 2000", "record all signals for a minute"). xcpclient keeps the XCP connection between the requests. [docs/MCP.md](../../docs/MCP.md) explains MCP, the tools and their limits.
-
-The MCP host starts xcpclient, it is not started by hand. For Claude Code, in the directory of the project:
-
-```bash
-claude mcp add xcp -- xcpclient --mcp --dest-addr 192.168.0.206 --udp
-```
-
-Tools:
-
-| Tool | |
-|---|---|
-| `xcp_status` | State of the connection, target, EPK, A2L, running measurement |
-| `xcp_connect`, `xcp_disconnect` | Connect to a target and load its A2L description |
-| `xcp_list_measurements`, `xcp_list_parameters` | Find signals and parameters by regular expression |
-| `xcp_read` | Current values of parameters and signals |
-| `xcp_write` | Set a calibration parameter, not available with `--mcp-read-only` |
-| `xcp_sample` | Observe signals for some seconds: count, rate, min, max, mean, last value |
-| `xcp_measure_start`, `xcp_measure_stop` | Record signals into a file (MDF, MCAP, CSV, Perfetto) in the background |
-| `xcp_load_a2l` | Load or replace the A2L description of the connected target: from an A2L file, created from an ELF file, or uploaded |
-| `xcp_create_a2l` | Create an A2L file from an ELF file, offline or with the events and calibration segments of the connected target |
-| `xcp_save_parameters` | Save all calibration segments of the target into a `.hex` or `.bin` file |
-| `xcp_load_parameters` | Load a `.hex` file into the target, not available with `--mcp-read-only` |
-
-A recording without a given file name is written to the working directory as `<target>_<date>_<time>.mf4`, a parameter file as `<target>_<date>_<time>.hex`. Measurement and parameter files are never overwritten, an A2L file only with `overwrite`. The warnings xcpclient logs while a tool runs (variables of an ELF file which can not be described, an A2L file which differs from the target) are part of the tool result.
-
-The target options (`--dest-addr`, `--port`, `--udp`/`--tcp`, `--a2l`, `--elf`, `--default-event`) are the defaults of `xcp_connect`, the default protocol is UDP. The uploaded A2L file and `XCP_104.aml` are written into a directory of their own (`--mcp-dir`, default `~/Library/Caches/xcpclient` on macOS and `~/.cache/xcpclient` on Linux), so the server can run in the working directory of the application without touching its files. `xcp_status` shows the path of the A2L file. File names in tool arguments (`a2l`, `elf`) are relative to the working directory the host starts xcpclient in. The log output is on stderr.
-
-The scope of xcpclient is the same in this mode, see [Scope](#scope).
-
-## Library
-
-xcpclient is also a Rust library for own XCP clients for XCPlite targets: test programs, calibration scripts, converters of measurement data or an own MCP server. A `Session` connects to a target, gets the A2L file (uploaded from the target, loaded from a file or created from an ELF file), reads and writes calibration parameters and measures signals, into MDF, MCAP, CSV or Perfetto files or into an own writer.
-
-The library API is not stable yet and may change with every version. The version number describes the command line tool.
-
-A program uses the library from a clone of the XCPlite repository. The methods of a `Session` are `async`, the program needs a tokio runtime:
-
-```toml
-[dependencies]
-xcpclient = { path = "<XCPlite>/tools/xcpclient", default-features = false }
-tokio = { version = "1", features = ["full"] }
-```
-
-The cargo features `cli` (the command line tool with clap, figment and env_logger) and `mcp` (the MCP server mode) are on by default. `default-features = false` leaves both out, `features = ["mcp"]` keeps `xcpclient::mcp::run` for an own MCP server.
-
-The API documentation is built with `cargo doc --no-deps --open` in `tools/xcpclient`, its first page shows a short program.
-
-### Example programs
-
-| Example | Shows | Target |
-|---|---|---|
-| [hello_xcp_client](examples/hello_xcp_client.rs) | Connect, upload the A2L file, read and write a parameter, measure a signal | `hello_xcp`, `hello_xcp_cpp`, `c_demo`, `cpp_demo` |
-| [custom_writer](examples/custom_writer.rs) | An own measurement data writer which gets every sample, here to compute a cycle time | the same |
-| [a2l_from_elf](examples/a2l_from_elf.rs) | Create an A2L file from an ELF file and list its events, calibration segments, signals and parameters | none |
-| [elf_upload](examples/elf_upload.rs) | Upload the ELF file from the target, create the A2L file from it, then read a parameter and measure a signal | `no_a2l_demo` in the configuration `no_a2l`, on Linux |
-| [perfetto_trace](examples/perfetto_trace.rs) | Measure the spans of all contexts into a trace file and open it in the Perfetto UI in the default browser | `thread_context_demo` |
-| [mcp_server](examples/mcp_server.rs) | An own MCP server which can observe a target, but not change it | any, the server is started by an MCP host |
-
-```bash
-cd tools/xcpclient
-# Target on 127.0.0.1:5555 with UDP
-cargo run --example hello_xcp_client
-# No target
-cargo run --example a2l_from_elf fixtures/c_captures.elf
-# Target on another machine
-cargo run --example elf_upload 192.168.0.206
-```
-
-The comment at the top of each example describes its arguments and the target it fits.
 
 ## Build and Install
 
@@ -477,6 +70,15 @@ python3 tests/mcp/run_all.py
 
 
 ## Command line examples
+
+### Usage
+
+```bash
+# Print usage 
+xcpclient -h
+# Print usage verbose
+xcpclient --help
+```
 
 ### List all calibration or measurement variables
 
@@ -566,6 +168,196 @@ cargo r -- --dest-addr 192.168.0.206 --udp --elf no_a2l_demo.elf --log-level 3 -
 
 
 
+## Save measurement data to MDF4
+
+`--mdf <file>` writes the measurement to an ASAM MDF 4.1 file, which can be opened with CANape, asammdf and other MDF tools.
+
+```bash
+xcpclient --udp --mea '.*' --time 5 --mdf measurement.mf4
+```
+
+The payload of the DAQ packets is stored as received, without decoding, the MDF metadata describes its binary layout. Each DAQ list is a channel group with the event name as acquisition name and the ECU name as source. A record is the DAQ list number (2 byte record id), the timestamp (64 bit, ticks since the measurement start, the master channel `time` in s) and the payload of the DAQ packet. The signals are raw values with their conversion: factor and offset as linear conversion, enums as value to text conversion, and the unit.
+
+The file is unsorted (all channel groups in one data group), MDF tools sort it when they open it. It is finalized when the measurement stops. If xcpclient is terminated without stopping the measurement, the file stays unfinalized (`UnFinMF`), MDF tools can repair it.
+
+Tested with CANape, vSignalyzer and asammdf.  
+
+```bash
+~/.venvs/asammdf/bin/pip install "asammdf[gui]==8.8.33"
+~/.venvs/asammdf/bin/asammdf
+```
+
+## Save measurement data to MCAP
+
+`--mcap <file>` writes the measurement to an [MCAP](https://mcap.dev) file, the container format of Foxglove, Lichtblick and ROS 2 tools.
+
+```bash
+xcpclient --udp --mea '.*' --time 5 --mcap measurement.mcap
+```
+
+MCAP stores timestamped messages, a schema describes their format. Each DAQ list is a channel, its topic is the event name (`/Mainloop`). A message is the payload of a DAQ packet as received, `log_time` is the DAQ timestamp in ns. The schema is a ROS 1 message definition (`ros1msg`): ros1 serializes packed and little endian, so the definition describes the binary layout of the payload exactly, gaps are `uint8[n]` padding fields. The field names are the signal names with `.` and other characters which are not allowed replaced by `_` (`Mainloop.value1` is the field `Mainloop_value1`).
+
+MCAP has no conversions and units, the values are raw values. Factor and offset, enum labels and the unit of each signal are in the comments of the message definition and in the channel metadata (`<field>.factor`, `<field>.offset`, `<field>.labels`, `<field>.unit`, `<field>.name` is the signal name). A metadata record `xcp` contains the ECU name and the timestamp resolution.
+
+The messages are written in zstd compressed chunks of 1 MB, the index and statistics are written when the measurement stops. If xcpclient is terminated without stopping the measurement, the last chunk is lost and the file has no index, `mcap recover` from the [MCAP CLI](https://mcap.dev/guides/cli) repairs it.
+
+Tested with PlotJuggler 4.2.1 (<https://app.plotjuggler.io>) and Lichtblick.  
+
+PlotJuggler: in the browser version <https://app.plotjuggler.io>, open the file with "Upload your own..." in the welcome dialog or the open button in Sources. In the MCAP Parser dialog, select the timestamp `log`, it is the DAQ timestamp. The signals are in the tree under the topic (`/Mainloop`), drag them into a plot. PlotJuggler ignores the channel metadata, the plots show raw values.
+
+
+
+## Export spans and signals to Perfetto
+
+`--perfetto <file>` writes the measurement as a trace file in the Chrome Trace Event JSON format. Open it with <https://ui.perfetto.dev> ("Open trace file"), the file is processed locally in the browser. See `thread_context_demo` how to instrument an application for Perfetto with context and span information.   
+
+```bash
+xcpclient --udp --mea '.*' --time 5 --perfetto trace.json
+xcpclient --udp --mea 'Mainloop.channel1' --time 5 --perfetto trace.json
+```
+
+The second command measures one signal, xcpclient adds the span and link signals needed for the trace, see "Trace signals" below.
+
+| In Perfetto | From XCP |
+|---|---|
+| Process | A context (`xcp::Context`, for example `SigGen1`). Signals which do not belong to a context are in a process named after the ECU |
+| Thread track | A thread which executed spans in the context (`thread 1`, `thread 2`, ...), from the signal `<context>.thread` |
+| Slice | A span (`DaqSpan`), nested spans are stacked |
+| Counter track | A numeric signal as physical value, with its unit |
+| State track | An enum signal, one slice per state, named with the enum label |
+| Flow (arrow) | A span link (`xcp::LinkSpan`), from the producer span to the consumer span |
+
+- A context is found in the A2L file by its signals `<context>.span`, `.level` and `.span_dt`. A signal belongs to the context which is the prefix of its name or, if none, of the name of its event (`<context>.<name>`). Each context is a process, also when its spans are not measured.
+- `<context>.thread` needs `OPTION_DAQ_SPAN_THREAD` on the target (not defined by default). Without it, there is one track `spans` per context. This is correct as long as a context is executed by one thread at a time, otherwise spans are cut and xcpclient prints a warning with the number of samples which did not fit.
+- Lost samples and a measurement which starts inside a span are handled: the open spans are resynchronised to the nesting level of the next sample, a span the begin of which was not seen is named `(unknown)`. Spans which are still open at the end of the measurement end at the last sample of their track.
+- A span link is a sample of the event `<context>.links` of the consumer context, with the signals `<context>.link_context` (enum `conv.contexts`), `.link_time` and, if available, `.link_span`, `.link_thread` and `.link_consumer_thread`. It is written as a flow in format v1: `"ph":"s"` on the track of the producer context at the producer timestamp, and `"ph":"f"` with `"bp":"e"` on the track of the consumer at the time of the sample. Perfetto binds each end to the innermost slice which encloses its timestamp. The span signals of the producer context must be measured as well (added with `--trace-auto links`), links which can not be resolved (producer context not measured, captured before the measurement start) are counted and reported. In the Perfetto UI, click a slice to see its arrows.
+- Timestamps are relative to the start of the measurement, with ns resolution.
+- A span is written when it ends, so the file is not sorted by time. Perfetto sorts on import.
+
+See `examples/thread_context_demo` for contexts and spans.
+
+
+### Trace signals
+
+With `--perfetto`, it is enough to select the signals of interest with `--mea`. The span and link signals of the contexts are added to the measurement, depending on `--trace-auto`:
+
+| `--trace-auto` | Added |
+|---|---|
+| `off` | Nothing. Warns which signals are missing for spans and arrows |
+| `context` | The spans of the contexts of the selected signals |
+| `links` (default) | Also the span links of these contexts and, if there are any, the spans of all contexts. The producer of a span link is only known at runtime, so every context is a possible producer |
+| `all` | The spans and span links of all contexts |
+
+The added signals are listed in the log and are not written to the CSV file. The spans of a context with a fast task add data rate, in `thread_context_demo` the spans of `SigGen1` (three nested spans every 25 µs) are most of the measured data. Use `--trace-auto context` to keep them out, the arrows from these contexts are then counted as not resolved.
+
+
+
+
+## MCP server mode
+
+With `--mcp`, xcpclient is a server for the Model Context Protocol (MCP): an AI assistant such as Claude Code operates the target in natural language ("connect to 192.168.0.206", "what is counter_max", "set it to 2000", "record all signals for a minute"). xcpclient keeps the XCP connection between the requests. [docs/MCP.md](../../docs/MCP.md) explains MCP, the tools and their limits.
+
+The MCP host starts xcpclient, it is not started by hand. For Claude Code, in the directory of the project:
+
+```bash
+claude mcp add xcp -- xcpclient --mcp --dest-addr 192.168.0.206 --udp
+```
+
+Tools:
+
+| Tool | |
+|---|---|
+| `xcp_status` | State of the connection, target, EPK, A2L, running measurement |
+| `xcp_connect`, `xcp_disconnect` | Connect to a target and load its A2L description |
+| `xcp_list_measurements`, `xcp_list_parameters` | Find signals and parameters by regular expression |
+| `xcp_read` | Current values of parameters and signals |
+| `xcp_write` | Set a calibration parameter, not available with `--mcp-read-only` |
+| `xcp_sample` | Observe signals for some seconds: count, rate, min, max, mean, last value |
+| `xcp_measure_start`, `xcp_measure_stop` | Record signals into a file (MDF, MCAP, CSV, Perfetto) in the background |
+| `xcp_load_a2l` | Load or replace the A2L description of the connected target: from an A2L file, created from an ELF file, or uploaded |
+| `xcp_create_a2l` | Create an A2L file from an ELF file, offline or with the events and calibration segments of the connected target |
+| `xcp_save_parameters` | Save all calibration segments of the target into a `.hex` or `.bin` file |
+| `xcp_load_parameters` | Load a `.hex` file into the target, not available with `--mcp-read-only` |
+
+A recording without a given file name is written to the working directory as `<target>_<date>_<time>.mf4`, a parameter file as `<target>_<date>_<time>.hex`. Measurement and parameter files are never overwritten, an A2L file only with `overwrite`. The warnings xcpclient logs while a tool runs (variables of an ELF file which can not be described, an A2L file which differs from the target) are part of the tool result.
+
+The target options (`--dest-addr`, `--port`, `--udp`/`--tcp`, `--a2l`, `--elf`, `--default-event`) are the defaults of `xcp_connect`, the default protocol is UDP. The uploaded A2L file and `XCP_104.aml` are written into a directory of their own (`--mcp-dir`, default `~/Library/Caches/xcpclient` on macOS and `~/.cache/xcpclient` on Linux), so the server can run in the working directory of the application without touching its files. `xcp_status` shows the path of the A2L file. File names in tool arguments (`a2l`, `elf`) are relative to the working directory the host starts xcpclient in. The log output is on stderr.
+
+The scope of xcpclient is the same in this mode, see [Scope](#scope).
+
+
+
+## Library
+
+xcpclient is also a Rust library for own XCP clients for XCPlite targets: test programs, calibration scripts, converters of measurement data or an own MCP server. A `Session` connects to a target, gets the A2L file (uploaded from the target, loaded from a file or created from an ELF file), reads and writes calibration parameters and measures signals, into MDF, MCAP, CSV or Perfetto files or into an own writer.
+
+The library API is not stable yet and may change with every version. The version number describes the command line tool.
+
+A program may use the library from the XCPlite repository. The methods of a `Session` are `async`, the program needs a tokio runtime:
+
+```toml
+[dependencies]
+xcpclient = { path = "<XCPlite>/tools/xcpclient", default-features = false }
+tokio = { version = "1", features = ["full"] }
+```
+
+The cargo features `cli` (the command line tool with clap, figment and env_logger) and `mcp` (the MCP server mode) are on by default. `default-features = false` leaves both out, `features = ["mcp"]` keeps `xcpclient::mcp::run` for an own MCP server.
+
+The API documentation is built with `cargo doc --no-deps --open` in `tools/xcpclient`, its first page shows a short program.
+
+### Example programs
+
+| Example | Shows | Target |
+|---|---|---|
+| [hello_xcp_client](examples/hello_xcp_client.rs) | Connect, upload the A2L file, read and write a parameter, measure a signal | `hello_xcp`, `hello_xcp_cpp`, `c_demo`, `cpp_demo` |
+| [custom_writer](examples/custom_writer.rs) | An own measurement data writer which gets every sample, here to compute a cycle time | the same |
+| [a2l_from_elf](examples/a2l_from_elf.rs) | Create an A2L file from an ELF file and list its events, calibration segments, signals and parameters | none |
+| [elf_upload](examples/elf_upload.rs) | Upload the ELF file from the target, create the A2L file from it, then read a parameter and measure a signal | `no_a2l_demo` in the configuration `no_a2l`, on Linux |
+| [perfetto_trace](examples/perfetto_trace.rs) | Measure the spans of all contexts into a trace file and open it in the Perfetto UI in the default browser | `thread_context_demo` |
+| [mcp_server](examples/mcp_server.rs) | An own MCP server which can observe a target, but not change it | any, the server is started by an MCP host |
+
+```bash
+cd tools/xcpclient
+# Target on 127.0.0.1:5555 with UDP
+cargo run --example hello_xcp_client
+# No target
+cargo run --example a2l_from_elf fixtures/c_captures.elf
+# Target on another machine
+cargo run --example elf_upload 192.168.0.206
+```
+
+The comment at the top of each example describes its arguments and the target it fits.
+
+#### Live visualization with Rerun
+
+[rerun_live](examples/rerun_live/src/main.rs) is a writer which sends the physical values of the measured signals to the [Rerun](https://rerun.io) viewer while the measurement runs. Each signal is an entity `<event>/<signal>` on the timeline `daq_time` (DAQ timestamp relative to the measurement start), an array is one entity with a series per element. The values are sent every 100 ms (`--interval`).
+
+It is a standalone crate with its own `Cargo.toml` and `Cargo.lock`, not built with xcpclient: the rerun SDK adds about 200 crates and needs Rust 1.98. The viewer must have the same version as the rerun crate (0.43.2) and be in the `PATH`, the example starts it or uses a running one.
+
+```bash
+pip install rerun-sdk==0.43.2      # the viewer, or: cargo install rerun-cli --version 0.43.2 --locked
+export PATH="$HOME/.venvs/rerun/bin:$PATH" # the viwer needs rerun in path
+
+cd tools/xcpclient/examples/rerun_live
+cargo run --release -- 127.0.0.1 --mea '.*'          # until Ctrl+C
+cargo run --release -- --tcp --time 10 --save run.rrd # to a file, open it with: rerun run.rrd
+```
+
+The viewer keeps about 32 bytes per sample and signal, select the signals of interest with `--mea` when an event has hundreds. The viewer collects anonymous usage data by default, `rerun analytics disable` switches it off.  
+Tested with Rerun 0.43.2 on macOS and `hello_xcp`, `c_demo` and `struct_demo` (405 signals).
+
+
+
+
+## Notes
+
+- The CSV file has the columns `time_ns,daq,name,value,unit`, the values are physical values or enum labels.
+- At least one sample of any event is needed every 2.147 s (with 1 ns ticks), otherwise the 64 bit
+  timestamp is ambiguous.
+- Maybe add a `--raw` switch in xcpclient for unconverted values in console and CSV.
+
+
+
 
 ## Measurement limits
 
@@ -624,82 +416,6 @@ The number of signals which can be measured at the same time is limited by the D
 
 
 
-## Save measurement data to MDF4
-
-`--mdf <file>` writes the measurement to an ASAM MDF 4.1 file, which can be opened with CANape, asammdf and other MDF tools.
-
-```bash
-xcpclient --udp --mea '.*' --time 5 --mdf measurement.mf4
-```
-
-The payload of the DAQ packets is stored as received, without decoding, the MDF metadata describes its binary layout. Each DAQ list is a channel group with the event name as acquisition name and the ECU name as source. A record is the DAQ list number (2 byte record id), the timestamp (64 bit, ticks since the measurement start, the master channel `time` in s) and the payload of the DAQ packet. The signals are raw values with their conversion: factor and offset as linear conversion, enums as value to text conversion, and the unit.
-
-The file is unsorted (all channel groups in one data group), MDF tools sort it when they open it. It is finalized when the measurement stops. If xcpclient is terminated without stopping the measurement, the file stays unfinalized (`UnFinMF`), MDF tools can repair it.
-
-## Save measurement data to MCAP
-
-`--mcap <file>` writes the measurement to an [MCAP](https://mcap.dev) file, the container format of Foxglove, Lichtblick and ROS 2 tools.
-
-```bash
-xcpclient --udp --mea '.*' --time 5 --mcap measurement.mcap
-```
-
-MCAP stores timestamped messages, a schema describes their format. Each DAQ list is a channel, its topic is the event name (`/Mainloop`). A message is the payload of a DAQ packet as received, `log_time` is the DAQ timestamp in ns. The schema is a ROS 1 message definition (`ros1msg`): ros1 serializes packed and little endian, so the definition describes the binary layout of the payload exactly, gaps are `uint8[n]` padding fields. The field names are the signal names with `.` and other characters which are not allowed replaced by `_` (`Mainloop.value1` is the field `Mainloop_value1`).
-
-MCAP has no conversions and units, the values are raw values. Factor and offset, enum labels and the unit of each signal are in the comments of the message definition and in the channel metadata (`<field>.factor`, `<field>.offset`, `<field>.labels`, `<field>.unit`, `<field>.name` is the signal name). A metadata record `xcp` contains the ECU name and the timestamp resolution.
-
-The messages are written in zstd compressed chunks of 1 MB, the index and statistics are written when the measurement stops. If xcpclient is terminated without stopping the measurement, the last chunk is lost and the file has no index, `mcap recover` from the [MCAP CLI](https://mcap.dev/guides/cli) repairs it.
-
-## Export spans and signals to Perfetto
-
-`--perfetto <file>` writes the measurement as a trace file in the Chrome Trace Event JSON format. Open it with <https://ui.perfetto.dev> ("Open trace file"), the file is processed locally in the browser.
-
-```bash
-xcpclient --udp --mea '.*' --time 5 --perfetto trace.json
-xcpclient --udp --mea 'Mainloop.channel1' --time 5 --perfetto trace.json
-```
-
-The second command measures one signal, xcpclient adds the span and link signals needed for the trace, see "Trace signals" below.
-
-| In Perfetto | From XCP |
-|---|---|
-| Process | A context (`xcp::Context`, for example `SigGen1`). Signals which do not belong to a context are in a process named after the ECU |
-| Thread track | A thread which executed spans in the context (`thread 1`, `thread 2`, ...), from the signal `<context>.thread` |
-| Slice | A span (`DaqSpan`), nested spans are stacked |
-| Counter track | A numeric signal as physical value, with its unit |
-| State track | An enum signal, one slice per state, named with the enum label |
-| Flow (arrow) | A span link (`xcp::LinkSpan`), from the producer span to the consumer span |
-
-- A context is found in the A2L file by its signals `<context>.span`, `.level` and `.span_dt`. A signal belongs to the context which is the prefix of its name or, if none, of the name of its event (`<context>.<name>`). Each context is a process, also when its spans are not measured.
-- `<context>.thread` needs `OPTION_DAQ_SPAN_THREAD` on the target (not defined by default). Without it, there is one track `spans` per context. This is correct as long as a context is executed by one thread at a time, otherwise spans are cut and xcpclient prints a warning with the number of samples which did not fit.
-- Lost samples and a measurement which starts inside a span are handled: the open spans are resynchronised to the nesting level of the next sample, a span the begin of which was not seen is named `(unknown)`. Spans which are still open at the end of the measurement end at the last sample of their track.
-- A span link is a sample of the event `<context>.links` of the consumer context, with the signals `<context>.link_context` (enum `conv.contexts`), `.link_time` and, if available, `.link_span`, `.link_thread` and `.link_consumer_thread`. It is written as a flow in format v1: `"ph":"s"` on the track of the producer context at the producer timestamp, and `"ph":"f"` with `"bp":"e"` on the track of the consumer at the time of the sample. Perfetto binds each end to the innermost slice which encloses its timestamp. The span signals of the producer context must be measured as well (added with `--trace-auto links`), links which can not be resolved (producer context not measured, captured before the measurement start) are counted and reported. In the Perfetto UI, click a slice to see its arrows.
-- Timestamps are relative to the start of the measurement, with ns resolution.
-- A span is written when it ends, so the file is not sorted by time. Perfetto sorts on import.
-
-See `examples/thread_context_demo` for contexts and spans.
-
-### Trace signals
-
-With `--perfetto`, it is enough to select the signals of interest with `--mea`. The span and link signals of the contexts are added to the measurement, depending on `--trace-auto`:
-
-| `--trace-auto` | Added |
-|---|---|
-| `off` | Nothing. Warns which signals are missing for spans and arrows |
-| `context` | The spans of the contexts of the selected signals |
-| `links` (default) | Also the span links of these contexts and, if there are any, the spans of all contexts. The producer of a span link is only known at runtime, so every context is a possible producer |
-| `all` | The spans and span links of all contexts |
-
-The added signals are listed in the log and are not written to the CSV file. The spans of a context with a fast task add data rate, in `thread_context_demo` the spans of `SigGen1` (three nested spans every 25 µs) are most of the measured data. Use `--trace-auto context` to keep them out, the arrows from these contexts are then counted as not resolved.
-
-
-
-## Notes
-
-- The CSV file has the columns `time_ns,daq,name,value,unit`, the values are physical values or enum labels.
-- At least one sample of any event is needed every 2.147 s (with 1 ns ticks), otherwise the 64 bit
-  timestamp is ambiguous.
-- Maybe add a `--raw` switch in xcpclient for unconverted values in console and CSV.
 
 
 ## Open points

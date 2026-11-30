@@ -1,0 +1,24 @@
+# Live visualization of an XCP measurement in the Rerun viewer
+#
+# A standalone crate, not a member of the xcpclient package: the rerun SDK (about 200 additional crates, Rust 1.98) is only
+# built here, xcpclient itself, its Cargo.lock, tests and minimum Rust version are not affected.
+# The rerun SDK and the viewer must have the same version, rerun is pinned for that reason.
+
+[package]
+name = "rerun_live"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+description = "Live visualization of an XCP measurement in the Rerun viewer, an example of the xcpclient library"
+
+[dependencies]
+xcpclient = { path = "../..", default-features = false }
+rerun = { version = "=0.43.2", default-features = false, features = ["sdk"] }
+tokio = { version = "1.52", features = ["macros", "rt-multi-thread", "signal", "time"] }
+log = "0.4.35"
+env_logger = "0.11.10"
+
+# Not a member of a workspace
+[workspace]
