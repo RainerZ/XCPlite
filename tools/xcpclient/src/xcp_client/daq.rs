@@ -15,6 +15,9 @@ const MAX_DAQ_COUNT: usize = 1024; // DAQ lists
 const MAX_ODT_ENTRY_COUNT: usize = 0x7B; // ODT entries in an ODT
 const MAX_ODT_COUNT: usize = 0xFB; // ODTs in a DAQ list, the ODT number is the PID of the DAQ packet, 0xFC..0xFF are the PIDs of EV, SERV, ERR and RES packets
 
+// XCPlite supports VLSD DAQ lists from V2.5, driver version (major << 4) | minor
+const VLSD_MIN_DRIVER_VERSION: u8 = 0x25;
+
 // Signals of the span record of a context: <context>.span, <context>.level, <context>.span_dt and <context>.thread
 const SPAN_RECORD_SUFFIXES: [&str; 4] = ["span", "level", "span_dt", "thread"];
 
@@ -34,7 +37,8 @@ struct DaqListPlan {
     blocks: Vec<DaqBlock>,        // ODT entries of all ODTs
     odt_blocks: Vec<usize>,       // Number of ODT entries (blocks) of each ODT, one ODT for a DAQ list with more than one signal
     signals: Vec<(usize, usize)>, // Measurement object index and offset in the payload of the DAQ list (all ODTs), sorted by index
-    size: usize,                  // Payload size in bytes of all ODTs
+    size: usize,                  // Payload size in bytes of all ODTs, the maximum for a VLSD DAQ list
+    vlsd: bool,                   // VLSD DAQ list, see docs/VLSD.md
 }
 
 impl DaqListPlan {
@@ -97,6 +101,10 @@ fn split_large_signal(m: &XcpClientMeasurementObject, max_odt_entry_count: usize
 ///
 /// The signals are in address order in the DAQ packet, the span record of a context is moved to the front, because it has to be
 /// in one DAQ list (it is decoded as a whole). The order of the signals in a DAQ list is the order of the measurement objects.
+///
+/// A VLSD object (vlsd_length) gets a dedicated VLSD DAQ list with one ODT and one ODT entry, which points to its 32 bit length
+/// field. The XCP server sends the length and the data in as many DTOs as needed (docs/VLSD.md), the object is at offset
+/// VLSD_LENGTH_SIZE in the payload.
 fn split_daq_lists(objects: &[XcpClientMeasurementObject], max_odt_entry_count: usize, max_odt_entry_size: usize, max_odt_size: usize) -> Result<Vec<DaqListPlan>, String> {
     if max_odt_entry_size == 0 || max_odt_size == 0 || max_odt_entry_count == 0 {
         return Err("The XCP server supports no ODT entries or no DAQ packet payload (MAX_ODT_ENTRY_SIZE_DAQ, MAX_DTO)".to_string());
@@ -104,6 +112,7 @@ fn split_daq_lists(objects: &[XcpClientMeasurementObject], max_odt_entry_count: 
     // A small signal fits into one ODT entry, a large signal (all elements of an array) gets a dedicated DAQ list
     let max_block_size = max_odt_entry_size.min(max_odt_size);
     let is_large = |m: &XcpClientMeasurementObject| m.size() > max_block_size;
+    let is_vlsd = |m: &XcpClientMeasurementObject| m.vlsd_length.is_some();
 
     // Events, sorted by event id
     let mut events: Vec<u16> = objects.iter().filter_map(|m| m.a2l_addr.event).collect();
@@ -113,8 +122,13 @@ fn split_daq_lists(objects: &[XcpClientMeasurementObject], max_odt_entry_count: 
     let mut daq_lists: Vec<DaqListPlan> = Vec::new();
     for event in events {
         // Large signals of this event, each in a dedicated DAQ list behind the DAQ lists of the other signals
-        let large: Vec<usize> = (0..objects.len()).filter(|&i| objects[i].a2l_addr.event == Some(event) && is_large(&objects[i])).collect();
-        let mut indices: Vec<usize> = (0..objects.len()).filter(|&i| objects[i].a2l_addr.event == Some(event) && !is_large(&objects[i])).collect();
+        let vlsd: Vec<usize> = (0..objects.len()).filter(|&i| objects[i].a2l_addr.event == Some(event) && is_vlsd(&objects[i])).collect();
+        let large: Vec<usize> = (0..objects.len())
+            .filter(|&i| objects[i].a2l_addr.event == Some(event) && !is_vlsd(&objects[i]) && is_large(&objects[i]))
+            .collect();
+        let mut indices: Vec<usize> = (0..objects.len())
+            .filter(|&i| objects[i].a2l_addr.event == Some(event) && !is_vlsd(&objects[i]) && !is_large(&objects[i]))
+            .collect();
 
         // Sort by address, the span record of a context to the front
         let contexts: Vec<&str> = indices.iter().filter_map(|&i| objects[i].name.strip_suffix(".span")).collect();
@@ -160,6 +174,7 @@ fn split_daq_lists(objects: &[XcpClientMeasurementObject], max_odt_entry_count: 
             odt_blocks: Vec::new(),
             signals: Vec::new(),
             size: 0,
+            vlsd: false,
         };
         let one_odt = |mut daq_list: DaqListPlan| {
             daq_list.odt_blocks = vec![daq_list.blocks.len()];
@@ -189,6 +204,24 @@ fn split_daq_lists(objects: &[XcpClientMeasurementObject], max_odt_entry_count: 
                 odt_blocks,
                 signals: vec![(i, 0)],
                 size: objects[i].size(),
+                vlsd: false,
+            });
+        }
+
+        // VLSD objects: a dedicated VLSD DAQ list, the ODT entry is the length field
+        for i in vlsd {
+            let Some(A2lAddr { ext, addr, .. }) = objects[i].vlsd_length else { continue };
+            daq_lists.push(DaqListPlan {
+                event,
+                blocks: vec![DaqBlock {
+                    ext,
+                    addr,
+                    size: VLSD_LENGTH_SIZE,
+                }],
+                odt_blocks: vec![1],
+                signals: vec![(i, VLSD_LENGTH_SIZE)],
+                size: VLSD_LENGTH_SIZE + objects[i].size(),
+                vlsd: true,
             });
         }
     }
@@ -221,9 +254,24 @@ pub struct XcpMeasurementInfo {
     pub characteristic: bool,
 }
 
+/// A registry instance is an array of structs which is not unrolled into basic type instances, because it has more elements than
+/// the flatten array limit of the registry (--max-struct-array). It can not be measured or calibrated, xcp_client handles basic types only
+pub(crate) fn is_struct_array(instance: &xcp_registry::McInstance) -> bool {
+    instance.get_typedef_name().is_some()
+}
+
+/// A registry instance is a calibration object, if it is a CHARACTERISTIC and not an array of structs, see is_struct_array
+pub(crate) fn is_characteristic(instance: &xcp_registry::McInstance) -> bool {
+    instance.object_type() == xcp_registry::McObjectType::Characteristic && !is_struct_array(instance)
+}
+
 /// A registry instance is measurable, if it is a MEASUREMENT, or a CHARACTERISTIC with an event
+/// and not an array of structs, see is_struct_array
 /// (IF_DATA XCP DAQ_EVENT with a fixed event or a default event list, the A2L reader takes the first event of the list)
 pub(crate) fn is_measurable(instance: &xcp_registry::McInstance) -> bool {
+    if is_struct_array(instance) {
+        return false;
+    }
     match instance.object_type() {
         xcp_registry::McObjectType::Measurement => true,
         xcp_registry::McObjectType::Characteristic => instance.event_id().is_some(),
@@ -234,6 +282,11 @@ pub(crate) fn is_measurable(instance: &xcp_registry::McInstance) -> bool {
 /// A registry instance is an array, if it has more than one element (MATRIX_DIM)
 fn is_array(instance: &xcp_registry::McInstance) -> bool {
     instance.x_dim() > 1 || instance.y_dim() > 1
+}
+
+/// A registry instance may be larger than one DAQ list, if it is an array or a BLOB
+fn may_exceed_daq_list(instance: &xcp_registry::McInstance) -> bool {
+    is_array(instance) || matches!(instance.value_type(), xcp_registry::McValueType::Blob { .. })
 }
 
 impl XcpClient {
@@ -266,7 +319,48 @@ impl XcpClient {
             encoding: instance.value_type().into(),
         };
         let conversion = A2lConversion::from(instance.get_mc_support_data());
-        XcpClientMeasurementObject::new(name, a2l_addr, a2l_type, conversion).with_dim([instance.x_dim(), instance.y_dim()])
+        XcpClientMeasurementObject::new(name, a2l_addr, a2l_type, conversion)
+            .with_dim([instance.x_dim(), instance.y_dim()])
+            .with_vlsd_length(self.vlsd_length(name, instance))
+    }
+
+    /// Type of the data of the VLSD object of a VLSD DAQ list, from the annotation of its BLOB
+    fn vlsd_type(&self, plan: &DaqListPlan) -> VlsdType {
+        let registry = self.registry.as_ref();
+        let instance = plan.signals.first().and_then(|&(i, _)| {
+            registry?
+                .instance_list
+                .get_instance(&self.measurement_object_list[i].name, xcp_registry::McObjectType::Measurement, None)
+        });
+        match instance.map(|instance| instance.value_type()) {
+            Some(xcp_registry::McValueType::Blob { idl, .. }) => VlsdType::from_annotation(idl.as_str()),
+            _ => VlsdType::default(),
+        }
+    }
+
+    /// Address of the length field of a VLSD object, None if the instance is measured with its maximum size
+    /// A BLOB is a VLSD object, if there is a measurement <name>.length (XCPlite, docs/VLSD.md) and the XCP server supports
+    /// VLSD DAQ lists (driver version >= 0x25, XCPlite V2.5)
+    fn vlsd_length(&self, name: &str, instance: &xcp_registry::McInstance) -> Option<A2lAddr> {
+        if !matches!(instance.value_type(), xcp_registry::McValueType::Blob { .. }) || self.driver_version < VLSD_MIN_DRIVER_VERSION {
+            return None;
+        }
+        let registry = self.registry.as_ref()?;
+        let length_name = format!("{name}.length");
+        let length = registry.instance_list.get_instance(&length_name, xcp_registry::McObjectType::Measurement, None)?;
+        if length.value_size() != VLSD_LENGTH_SIZE || length.event_id() != instance.event_id() {
+            warn!(
+                "{} is not the length of the VLSD object {}, size or event differ, measured with its maximum size",
+                length_name, name
+            );
+            return None;
+        }
+        let (ext, addr) = length.get_address().get_a2l_addr(registry);
+        Some(A2lAddr {
+            ext,
+            addr,
+            event: instance.event_id(),
+        })
     }
 
     /// Maximum payload of a DAQ packet (one ODT): MAX_DTO without the DAQ header and the timestamp, 0 before connect
@@ -284,8 +378,8 @@ impl XcpClient {
         max_odt_size.min(max_entries_size) + (MAX_ODT_COUNT - 1) * (max_odt_size + DAQ_TIMESTAMP_SIZE).min(max_entries_size)
     }
 
-    /// Arrays are supported up to the maximum payload of a DAQ list, a signal can not be split over DAQ lists
-    fn is_supported_array_size(&self, o: &XcpClientMeasurementObject) -> bool {
+    /// Arrays and BLOBs are supported up to the maximum payload of a DAQ list, a signal can not be split over DAQ lists
+    fn is_supported_size(&self, o: &XcpClientMeasurementObject) -> bool {
         o.size() <= self.max_signal_size()
     }
 
@@ -295,9 +389,9 @@ impl XcpClient {
     pub fn create_measurement_object(&mut self, name: &str) -> Option<XcpMeasurementObjectHandle> {
         let instance = self.measurable_instance(name)?;
         let o = self.measurement_object_from_instance(name, instance);
-        if is_array(instance) && !self.is_supported_array_size(&o) {
+        if may_exceed_daq_list(instance) && o.vlsd_length.is_none() && !self.is_supported_size(&o) {
             warn!(
-                "{} is an array [{}x{}] of {} bytes, arrays larger than one DAQ list ({} bytes) can not be measured, skipped",
+                "{} is an array [{}x{}] or BLOB of {} bytes, objects larger than one DAQ list ({} bytes) can not be measured, skipped",
                 name,
                 instance.x_dim(),
                 instance.y_dim(),
@@ -334,8 +428,10 @@ impl XcpClient {
         if instance.object_type() == xcp_registry::McObjectType::Characteristic {
             s.push_str(" characteristic");
         }
-        if is_array(instance) && !self.is_supported_array_size(&o) {
-            s.push_str(", array larger than one DAQ list can not be measured");
+        if o.vlsd_length.is_some() {
+            s.push_str(" VLSD");
+        } else if may_exceed_daq_list(instance) && !self.is_supported_size(&o) {
+            s.push_str(", larger than one DAQ list, can not be measured");
         }
         Some(s)
     }
@@ -370,6 +466,9 @@ impl XcpClient {
         let Some(instance) = registry.instance_list.get_instance(name, xcp_registry::McObjectType::Unspecified, None) else {
             return Err(Box::new(XcpError::new(ERROR_NOT_FOUND, 0)) as Box<dyn Error>);
         };
+        if is_struct_array(instance) {
+            return Err(format!("{} is an array of structs which is not unrolled (--max-struct-array), it can not be uploaded", name).into());
+        }
         let o = self.measurement_object_from_instance(name, instance);
         let size = o.size();
         let max_size = (self.max_cto_size as usize).saturating_sub(1).min(255);
@@ -528,14 +627,22 @@ impl XcpClient {
                 entries: odt_entries,
                 odt_sizes: if plan.odt_blocks.len() > 1 { plan.odt_sizes() } else { Vec::new() },
                 size: plan.size,
+                vlsd: if plan.vlsd { Some(self.vlsd_type(plan)) } else { None },
             });
         }
 
         // Set DAQ list events
         for daq in 0..daq_count {
-            let event = daq_list_plan[daq as usize].event;
-            self.set_daq_list_mode(daq, event).await?;
-            debug!("Set event: daq={}, event={}", daq, event);
+            let plan = &daq_list_plan[daq as usize];
+            let (event, vlsd) = (plan.event, plan.vlsd);
+            match self.set_daq_list_mode(daq, event, vlsd).await {
+                Err(e) if vlsd && e.downcast_ref::<XcpError>().is_some_and(|e| e.get_error_code() == CRC_OUT_OF_RANGE) => {
+                    let name = plan.signals.first().map(|&(i, _)| self.measurement_object_list[i].name.clone()).unwrap_or_default();
+                    return Err(format!("{name}: the XCP server does not support VLSD DAQ lists, it is built without OPTION_DAQ_VLSD").into());
+                }
+                res => res?,
+            }
+            debug!("Set event: daq={}, event={}, vlsd={}", daq, event, vlsd);
         }
 
         // Select and prepare all DAQ lists
@@ -549,7 +656,7 @@ impl XcpClient {
         let (Some(daq_decoder), Some(tx_task_control)) = (self.daq_decoder.as_ref(), self.tx_task_control.as_ref()) else {
             return Err(Box::new(XcpError::new(ERROR_NOT_CONNECTED, CC_START_STOP_SYNCH)) as Box<dyn Error>);
         };
-        daq_decoder.lock().start(daq_lists, daq_clock);
+        daq_decoder.lock().start(daq_lists, daq_clock)?;
 
         // Send running=true throught the DAQ control channel to the receive task
         self.task_control.running = true;
@@ -781,6 +888,49 @@ mod tests {
         assert!(client.find_measurements("(").is_empty()); // Invalid regular expression
     }
 
+    // Arrays of structs larger than the flatten array limit stay instances of their typedef: they are left out of the measurement
+    // and calibration objects and of the object counts, they can not be measured, uploaded or calibrated
+    #[tokio::test]
+    async fn test_struct_array_not_unrolled() {
+        use xcp_registry::{McAddress, McDimType, McEvent, McObjectType, McSupportData, McValueType};
+        let mut reg = xcp_registry::Registry::new();
+        reg.set_flatten_array_limit(Some(2));
+        reg.event_list.add_event(McEvent::new("mainloop", 0, 1, 0)).unwrap();
+        reg.add_typedef("Point", 8).unwrap();
+        let mea = McSupportData::new(McObjectType::Measurement);
+        reg.add_typedef_field("Point", "x", McDimType::new(McValueType::Float32Ieee, 1, 1), mea.clone(), 0).unwrap();
+        reg.add_typedef_field("Point", "y", McDimType::new(McValueType::Float32Ieee, 1, 1), mea.clone(), 4).unwrap();
+        let mut add = |name: &'static str, object_type: McObjectType, x_dim: u16, offset: u32| {
+            reg.instance_list
+                .add_instance(
+                    name,
+                    McDimType::new(McValueType::new_typedef("Point"), x_dim, 1),
+                    McSupportData::new(object_type),
+                    McAddress::new_a2l_with_event(1, offset, 1),
+                )
+                .unwrap();
+        };
+        add("pair", McObjectType::Measurement, 2, 0x1000);
+        add("points", McObjectType::Measurement, 512, 0x2000);
+        add("cal_points", McObjectType::Characteristic, 3, 0x3000);
+        reg.flatten_typedefs();
+        assert_eq!(XcpClient::count_objects(&reg), (4, 0));
+
+        let addr: std::net::SocketAddr = "127.0.0.1:5555".parse().unwrap();
+        let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
+        client.set_registry(reg);
+        let mut names = client.find_measurements(".*");
+        names.sort();
+        assert_eq!(names, vec!["pair._0.x", "pair._0.y", "pair._1.x", "pair._1.y"]);
+        assert!(client.find_characteristics(".*").is_empty());
+        assert!(client.describe_measurement("points").is_none());
+        assert!(client.create_measurement_object("points").is_none());
+        let error = client.upload_value("points").await.unwrap_err().to_string();
+        assert!(error.contains("array of structs"), "{}", error);
+        let error = client.create_calibration_object("cal_points").await.unwrap_err().to_string();
+        assert!(error.contains("array of structs"), "{}", error);
+    }
+
     // A characteristic with an event is a measurement object with this event, the default event of the client does not override it
     #[test]
     fn test_create_measurement_object_of_characteristic_with_event() {
@@ -847,7 +997,7 @@ mod tests {
         assert_eq!(client.describe_measurement("value").unwrap(), "value 1:0x00003000 event 2 1 byte unsigned characteristic");
         assert_eq!(
             client.describe_measurement("pixels").unwrap(),
-            "pixels 1:0x00028068 event 2 1 byte unsigned [2048x1536] characteristic, array larger than one DAQ list can not be measured"
+            "pixels 1:0x00028068 event 2 1 byte unsigned [2048x1536] characteristic, larger than one DAQ list, can not be measured"
         );
         assert_eq!(
             client.describe_measurement("curve").unwrap(),
@@ -907,6 +1057,76 @@ mod tests {
         // One byte larger than a DAQ packet: a second ODT
         let plan = split_daq_lists(&[array("odts", 1, 0x100, [254, 2])], 0x7B, 248, 1015).unwrap();
         assert_eq!((plan[0].odt_blocks.clone(), plan[0].odt_sizes()), (vec![5, 1], vec![1015, 1]));
+    }
+
+    // A BLOB is a VLSD object, if there is a measurement <name>.length of 4 bytes with the same event and the XCP server
+    // has driver version 0x25 or higher, otherwise it is measured with its maximum size
+    #[test]
+    fn test_vlsd_detection() {
+        use xcp_registry::{McAddress, McDimType, McEvent, McInstance, McObjectType, McSupportData, McValueType};
+        let mut reg = xcp_registry::Registry::new();
+        reg.event_list.add_event(McEvent::new("step", 0, 1, 0)).unwrap();
+        let mut add = |name: &'static str, value_type: McValueType, x_dim: u16, event: u16, addr: u32| {
+            reg.instance_list.push(McInstance::new(
+                name,
+                McDimType::new(value_type, x_dim, 1),
+                McSupportData::new(McObjectType::Measurement),
+                McAddress::new_a2l_with_event(event, addr, 8),
+            ));
+        };
+        add("cloud", McValueType::new_blob("idl", 1000), 1, 1, 0x4);
+        add("cloud.length", McValueType::Ulong, 1, 1, 0x0);
+        add("plain", McValueType::new_blob("idl", 100), 1, 1, 0x1000);
+        add("other", McValueType::new_blob("idl", 100), 1, 1, 0x2004);
+        add("other.length", McValueType::Uword, 1, 1, 0x2000);
+        add("huge", McValueType::new_blob("idl", 400000), 1, 1, 0x10004); // Larger than 64 KiB and than one DAQ list (about 367 KB)
+        add("huge.length", McValueType::Ulong, 1, 1, 0x10000);
+        let addr: std::net::SocketAddr = "127.0.0.1:5555".parse().unwrap();
+        let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
+        client.set_registry(reg);
+        client.max_odt_entry_size = 248;
+        client.max_dto_size = 1464;
+
+        let vlsd = |client: &mut XcpClient, name: &str| {
+            let h = client.create_measurement_object(name).unwrap();
+            client.get_measurement_object(h).vlsd_length.map(|a| (a.ext, a.addr, a.event))
+        };
+        client.driver_version = 0x24;
+        assert_eq!(vlsd(&mut client, "cloud"), None);
+        assert!(client.create_measurement_object("huge").is_none()); // Maximum size does not fit into one DAQ list
+        client.driver_version = 0x25;
+        assert_eq!(vlsd(&mut client, "huge"), Some((8, 0x10000, Some(1))));
+        assert_eq!(vlsd(&mut client, "cloud"), Some((8, 0x0, Some(1))));
+        assert!(client.describe_measurement("cloud").unwrap().ends_with(" VLSD"));
+        assert_eq!(vlsd(&mut client, "plain"), None); // No length measurement
+        assert_eq!(vlsd(&mut client, "other"), None); // Length is not 4 bytes
+    }
+
+    // A VLSD object gets a dedicated VLSD DAQ list with one ODT entry for its length field, it is not split or merged,
+    // the object is behind the length in the payload, the size is the maximum
+    #[test]
+    fn test_split_daq_lists_with_vlsd() {
+        let length = A2lAddr {
+            ext: 2,
+            addr: 0x100,
+            event: Some(1),
+        };
+        let blob = |name: &str, addr: u32| object(name, 1, 2, addr, 1).with_dim([5000, 1]).with_vlsd_length(Some(length));
+        let objects = vec![object("before", 1, 2, 0xFC, 4), blob("cloud", 0x104), object("other", 2, 0, 0x2000, 2)];
+        let plan = split_daq_lists(&objects, 0x7B, 248, 1016).unwrap();
+        type DaqListSummary = (u16, Vec<DaqBlock>, Vec<usize>, Vec<(usize, usize)>, usize, bool); // Event, blocks, ODT entries per ODT, signals, size, VLSD
+        let summary: Vec<DaqListSummary> = plan
+            .iter()
+            .map(|d| (d.event, d.blocks.clone(), d.odt_blocks.clone(), d.signals.clone(), d.size, d.vlsd))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (1, vec![DaqBlock { ext: 2, addr: 0xFC, size: 4 }], vec![1], vec![(0, 0)], 4, false),
+                (1, vec![DaqBlock { ext: 2, addr: 0x100, size: 4 }], vec![1], vec![(1, 4)], 5004, true),
+                (2, vec![DaqBlock { ext: 0, addr: 0x2000, size: 2 }], vec![1], vec![(2, 0)], 2, false),
+            ]
+        );
     }
 
     // A signal larger than an ODT gets a dedicated DAQ list with more ODTs: the first holds max_odt_size bytes, the others

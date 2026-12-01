@@ -58,6 +58,10 @@ fix_a2l = false
 # Embed the XCP A2ML description into a created A2L file instead of including XCP_104.aml
 embed_aml = false
 
+# Unroll arrays of structs with up to n elements into one variable per element and field (0 = no limit)
+# A larger array of structs stays one variable, which can not be measured or calibrated
+max_struct_array = 16
+
 #-----------------------------------------------------------------------------
 # ELF / DWARF
 

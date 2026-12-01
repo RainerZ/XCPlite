@@ -199,6 +199,8 @@ MCAP stores timestamped messages, a schema describes their format. Each DAQ list
 
 MCAP has no conversions and units, the values are raw values. Factor and offset, enum labels and the unit of each signal are in the comments of the message definition and in the channel metadata (`<field>.factor`, `<field>.offset`, `<field>.labels`, `<field>.unit`, `<field>.name` is the signal name). A metadata record `xcp` contains the ECU name and the timestamp resolution.
 
+A VLSD object (variable length, see below) is a channel of its own, its topic is the object name (`/foxglove_point_cloud_`). Its schema is the OMG IDL from the A2L file (`omgidl`), with the root type as name (`foxglove::PointCloud`), the message encoding is `cdr` and a message is the data of a sample without the length field. Samples with length 0 are skipped. This is the format of Foxglove for CDR messages, a `foxglove::PointCloud` is shown in its 3D panel.
+
 The messages are written in zstd compressed chunks of 1 MB, the index and statistics are written when the measurement stops. If xcpclient is terminated without stopping the measurement, the last chunk is lost and the file has no index, `mcap recover` from the [MCAP CLI](https://mcap.dev/guides/cli) repairs it.
 
 Tested with PlotJuggler 4.2.1 (<https://app.plotjuggler.io>) and Lichtblick.  
@@ -384,7 +386,7 @@ A signal can not be split over several DAQ lists. xcpclient reports a signal whi
 - 251 ODTs per DAQ list: the ODT number is the PID of the DAQ packet, 0xFC..0xFF are reserved. A large signal can have 1016 + 250 * 1020 = 256016 bytes with the default `XCPTL_MAX_DTO_SIZE` of 1024, about 2 MB with 7960 (`OPTION_MTU` 8000).
 - The DAQ memory of the XCP server (`OPTION_DAQ_MEM_SIZE` in XCPlite, 12 KiB by default): 12 bytes per DAQ list, 8 per ODT and 6 per ODT entry, a large signal needs about 6 bytes per 248 bytes. A setup which does not fit is rejected by the server with a memory overflow error.
 
-Structs are not affected, they are measured as their basic type members (`points_._0.x`, `parameters.counter_max`).
+Structs are not affected, they are measured as their basic type members (`points_._0.x`, `parameters.counter_max`). An array of structs is unrolled into one variable per element and member (`points_._3.x`) up to `--max-struct-array` elements (default 16, 0 = no limit). A larger array of structs stays one variable of the struct type, which is not listed and can not be measured or calibrated, xcpclient warns about it when the A2L file is loaded.
 
 Measurable are MEASUREMENTs and CHARACTERISTICs with an event (`IF_DATA XCP DAQ_EVENT` with a fixed event or a default event list, as xcplib writes measurement arrays). A characteristic without event, for example a calibration parameter, can not be measured, also not with `--default-event`. `--list-mea` marks characteristics and arrays (`[x x y]`).
 
@@ -395,6 +397,8 @@ An array (`MATRIX_DIM`) is measured as one signal with all its elements, so it h
 - MDF: one channel of the element type with a CA block (fixed size array), the dimensions are row oriented (last varies fastest), so `MATRIX_DIM x y` is `[y, x]` in the MDF file
 - MCAP: a fixed size ros1 array of the elements, `float32[32] matrix_f32`, the dimensions are in the channel metadata (`matrix_f32.dim` = `8x4`)
 - Perfetto: arrays are skipped
+
+A `BLOB` with a measurement `<name>.length` is a variable length object (VLSD, experimental, XCPlite V2.5, see [docs/VLSD.md](../../docs/VLSD.md)). It is measured with a VLSD DAQ list, which transfers only the actual length per event. `--list-mea` marks it with `VLSD`, the console shows the length and the first 16 bytes in hex, MCAP writes CDR messages with the OMG IDL schema (see above). The other outputs (MDF, CSV, Perfetto) do not support VLSD objects yet, a measurement of VLSD objects with one of them is an error. The MCP tools `xcp_read` and `xcp_sample` leave VLSD objects out. A `BLOB` without length measurement, or with an XCP server older than V2.5, is measured with its maximum size.
 
 ### Lost packets and UDP receive buffer
 

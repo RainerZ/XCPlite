@@ -103,6 +103,7 @@ Exactly one epoch and one resolution option must be defined.
 | `OPTION_DAQ_EVENT_LIST` | Enables DAQ event management: dynamic event creation at runtime, `XcpCreateEvent`, `XcpFindEvent`, ... Mandatory for most XCPlite examples; when off, `OPTION_SECTION_REGISTRATION` is mandatory (default: defined, undefined in `no_a2l`) |
 | `OPTION_DAQ_EVENT_COUNT` | Maximum number of DAQ events (must be even, max 1000), needs `OPTION_DAQ_EVENT_COUNT * 2` bytes of memory. Without `OPTION_DAQ_EVENT_LIST`, it bounds the event number and is used for optimization (default: 16) |
 | `OPTION_DAQ_MEM_SIZE` | Memory bytes used for XCP DAQ tables. Each ODT entry (measurement signal) needs 6 bytes, each ODT 8 bytes, each DAQ list 12 bytes (default: 16 KiB, enough for about 2600 signals or an array of about 600 KB) |
+| `OPTION_DAQ_VLSD` | Enables VLSD DAQ lists (experimental, non-standard XCP extension): `SET_DAQ_LIST_MODE` bit 0x80 (`DAQ_MODE_VLSD`) switches a DAQ list with one ODT entry, which points to a 32 bit length field in front of the object, to variable length mode. Without the option the mode bit is rejected with `CRC_OUT_OF_RANGE`. The maximum length is `XCP_DAQ_VLSD_MAX_LENGTH` (366452 bytes with `OPTION_MTU` 1500), see [VLSD.md](VLSD.md) (default: defined in the `default` configuration only) |
 | `OPTION_DAQ_ASYNC_EVENT` | Creates a cyclic default event `async` with event id 0 and 1 ms cycle time for asynchronous data acquisition, requires `OPTION_DAQ_EVENT_LIST` (default: undefined) |
 | `OPTION_DAQ_CONTEXT_LIST` | Enables contexts and spans: a context list and a span name list next to the event list, events which belong to a context (`<context>.<event>`), `XcpCreateContext`, `XcpCreateContextEvent`, `XcpRegisterSpanName` and the C++ API in `xcplib_context.hpp` (`xcp::Context`, `xcp::Scope`, `DaqSpan`, `DaqEventCtxVar`). Requires `OPTION_DAQ_EVENT_LIST` and on-target A2L generation (default: defined, also in the `shm` configuration, undefined in `ptp`, `raw`, `no_a2l` and `rtos`) |
 | `OPTION_DAQ_CONTEXT_COUNT` | Maximum number of contexts. The context list is a lock-free name list ([NAMELIST.md](NAMELIST.md)), 480 bytes with the default (default: 8) |
@@ -297,6 +298,9 @@ In all schemes the address extensions 0x02 to 0x0F are used for dynamic (event b
 | `XCP_MAX_EVENT_NAME` | Maximum length for event names in characters (default: 15) |
 | `XCP_ENABLE_DAQ_EVENT_INFO` | Enables XCP_GET_EVENT_INFO command |
 | `XCP_DAQ_MEM_SIZE` | Memory for DAQ tables, equals `OPTION_DAQ_MEM_SIZE`. Each ODT entry needs 6 bytes (5 without `XCP_ENABLE_DAQ_ADDREXT`), each ODT 8 bytes, each DAQ list 12 bytes |
+| `XCP_ENABLE_DAQ_VLSD` | Enables VLSD DAQ lists, set by `OPTION_DAQ_VLSD`, see [VLSD.md](VLSD.md) |
+| `XCP_DAQ_VLSD_MAX_DTO_COUNT` | Maximum number of DTOs of a VLSD sample, limited by the ODT number range as for `ALLOC_ODT`: 251, 123 with `XCP_ENABLE_OVERRUN_INDICATION_PID` |
+| `XCP_DAQ_VLSD_MAX_LENGTH` | Maximum length of a VLSD object, larger objects are sent with length 0: `XCP_DAQ_VLSD_MAX_DTO_COUNT * (XCPTL_MAX_DTO_SIZE - 4) - 8` |
 | `XCP_ENABLE_DAQ_RESUME` | Enables DAQ resume mode functionality, requires `XCP_ENABLE_DAQ_EVENT_LIST` (default: undefined) |
 | `XCP_ENABLE_DAQ_PRESCALER` | Enables DAQ prescaler (downsampling), requires `XCP_ENABLE_DAQ_EVENT_LIST` (default: undefined) |
 | `XCP_ENABLE_DAQ_CONTROL` | Enables event control (enable/disable of DAQ events), requires `XCP_ENABLE_DAQ_EVENT_LIST` |

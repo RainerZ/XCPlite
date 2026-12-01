@@ -19,8 +19,8 @@
 // Keep in sync with project(xcplite VERSION ...) in CMakeLists.txt, which is what
 // find_package(xcplite) reports to a consuming project.
 #define OPTION_VERSION_MAJOR 2
-#define OPTION_VERSION_MINOR 4
-#define OPTION_VERSION_PATCH 5
+#define OPTION_VERSION_MINOR 5
+#define OPTION_VERSION_PATCH 0
 
 // CANape version compatibility
 // Disable workarounds for CANape versions < 24SP2
@@ -192,6 +192,12 @@
 // May be used as default_event for xcpclient, since xcpclient V4.x explicitly specified as commandline option
 // (Needs OPTION_DAQ_EVENT_LIST)
 // #define OPTION_DAQ_ASYNC_EVENT
+
+// Enable VLSD DAQ lists (experimental, non-standard XCP extension, see docs/VLSD.md)
+// SET_DAQ_LIST_MODE bit 0x80 switches a DAQ list to variable length mode: its single ODT entry points to a 32 bit length field in front of the object,
+// only the actual length is transferred per event
+// Enabled in the default configuration only
+#define OPTION_DAQ_VLSD
 
 // Transport layer queue, vectored IO, lockless with variable queue entry size
 // This is the default queue for 64 bit platforms

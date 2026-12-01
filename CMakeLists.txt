@@ -1,7 +1,7 @@
 
 cmake_minimum_required(VERSION 3.14)
 
-project(xcplite VERSION 2.4.3 LANGUAGES C CXX)
+project(xcplite VERSION 2.5.0 LANGUAGES C CXX)
 # keep in sync with src/xcplib_cfg.h version defines (OPTION_VERSION_MAJOR, OPTION_VERSION_MINOR, OPTION_VERSION_PATCH)
 
 
@@ -345,8 +345,11 @@ if(XCPLITE_BUILD_EXAMPLES)
         add_executable(hello_xcp_cpp examples/hello_xcp_cpp/src/main.cpp)
         target_link_libraries(hello_xcp_cpp PRIVATE xcplite)
 
-        add_executable(point_cloud_demo examples/point_cloud_demo/src/main.cpp)
+        add_executable(point_cloud_demo examples/point_cloud_demo/src/main.cpp examples/point_cloud_demo/src/point_source.cpp examples/point_cloud_demo/src/bouncing_sim.cpp examples/point_cloud_demo/src/lidar_sim.cpp)
         target_link_libraries(point_cloud_demo PRIVATE xcplite)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_sources(point_cloud_demo PRIVATE examples/point_cloud_demo/src/rplidar.cpp)
+        endif()
 
         add_executable(c_demo examples/c_demo/src/main.c)
         target_link_libraries(c_demo PRIVATE xcplite)

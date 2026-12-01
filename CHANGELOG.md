@@ -5,6 +5,22 @@ All notable changes to XCPlite are documented in this file.
 The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md), this file only notes the xcpclient version of each release.
 
 
+## [V2.5.0] (unreleased)
+
+- VLSD DAQ lists (experimental, non-standard XCP extension, work in progress): `SET_DAQ_LIST_MODE` bit 0x80 transfers variable length objects with their actual length per event, see [docs/VLSD.md](docs/VLSD.md).
+  - New option `OPTION_DAQ_VLSD` (`XCP_ENABLE_DAQ_VLSD`), defined in the `default` configuration only, mode bit `DAQ_MODE_VLSD` replaces `DAQ_MODE_RESERVED7` in `xcp.h`.
+  - Without the option, `SET_DAQ_LIST_MODE` rejects the mode bit with `CRC_OUT_OF_RANGE`. With the option, `START_STOP_DAQ_LIST` and `START_STOP_SYNCH` reject a VLSD DAQ list which does not have exactly one ODT with one ODT entry of size 4 with `CRC_DAQ_CONFIG`.
+  - Variable length transfer: a VLSD DAQ list sends the length and the data in consecutive DTOs with ODT numbers 0..n, the first DTO with timestamp and length. Maximum length `XCP_DAQ_VLSD_MAX_LENGTH` in `xcp_cfg.h` (366452 bytes with `OPTION_MTU` 1500), a larger length is sent as 0.
+  - Version 2.5.0, driver version 0x25 in `GET_COMM_MODE_INFO` signals VLSD support. CMake project version was 2.4.3, now 2.5.0 as well.
+  - A2L registration of VLSD objects in the new public header `inc/xcplib_vlsd.h`: `A2lCreateVlsdObject(var, root_type, idl, comment)` and `A2lCreateVlsdObject_(...)` write `MEASUREMENT <name>.length` and `BLOB <name>` with the annotations `ObjectDescription` (IDL), `IsVlsd`, `MaxBufferNeeded` and `VlsdLength`. Available with on-target A2L generation, also without `OPTION_DAQ_VLSD`. a2l_test registers a global, a stack and a heap VLSD object.
+  - C++: `A2L_MEAS_VLSD(var, root_type, idl, comment)` in `xcplib_vlsd.h`, a VLSD component of `DaqEventVar`/`DaqEventAtVar`.
+  - point_cloud_demo: measures the points also as a variable length `foxglove::PointCloud` message, a C++ struct with the memory layout of its CDR serialization (no serializer), timestamp from the DAQ clock.
+  - daq_config_test: new cases `vlsd_valid`, `vlsd_invalid_shape`, `vlsd_mode_after_select`, `vlsd_transfer_empty`, `vlsd_transfer_small`, `vlsd_transfer_three`, `vlsd_transfer_max`, `vlsd_transfer_too_long`, `vlsd_with_standard_list` (and `vlsd_disabled` without the option). With VLSD, the test queue is enlarged to hold a sample of maximum length.
+- xcpclient: `BLOB` objects of an A2L file are measured with their maximum size, xcpclient uses `xcp_registry` from a local clone of xcp-registry (path dependency) for the VLSD prototype, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
+- xcpclient: VLSD DAQ lists, a `BLOB` with a measurement `<name>.length` is measured with its actual length per event, console and MCAP output (OMG IDL schema, CDR messages), see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
+- daq_config_test: the DTO size dependent cases adapt to any `XCPTL_MAX_DTO_SIZE` again, the test did not compile since `OPTION_MTU` was set back to 1500.
+
+
 ## [V2.4.5]
 
 - xcpclient V4.3.0: measurement of arrays, MCP server mode, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).

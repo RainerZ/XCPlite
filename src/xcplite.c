@@ -1486,6 +1486,30 @@ bool XcpCheckDaqLists(uint8_t daq_state, tXcpEventId event_id) {
     return true;
 }
 
+#ifdef XCP_ENABLE_DAQ_VLSD
+// A VLSD DAQ list must have exactly one ODT with exactly one ODT entry of size 4, which points to the length field (docs/VLSD.md)
+// The ODT size is checked as well, because the ODT table of an ODT without ALLOC_ODT_ENTRY is zero and looks like one entry
+static bool XcpCheckVlsdDaqList(uint16_t daq) {
+    if ((DaqListMode(daq) & DAQ_MODE_VLSD) == 0)
+        return true;
+    uint16_t odt = DaqListFirstOdt(daq);
+    if (DaqListOdtCount(daq) != 1 || DaqListOdtEntryCount(odt) != 1 || DaqListOdtTable[odt].size != 4 || DaqListOdtEntrySizeTable[DaqListOdtTable[odt].first_odt_entry] != 4) {
+        DBG_PRINTF_ERROR("VLSD DAQ list %u must have one ODT with one ODT entry of size 4!\n", daq);
+        return false;
+    }
+    return true;
+}
+
+// Check all selected VLSD DAQ lists, mode and ODT entries may have been changed after they were selected
+static bool XcpCheckSelectedVlsdDaqLists(void) {
+    for (uint16_t daq = 0; daq < shared.daq_lists.daq_count; daq++) {
+        if ((DaqListState(daq) & DAQ_STATE_SELECTED) != 0 && !XcpCheckVlsdDaqList(daq))
+            return false;
+    }
+    return true;
+}
+#endif
+
 // Start DAQ
 static void XcpStartDaq(void) {
 
@@ -1588,6 +1612,87 @@ static void XcpStopSelectedDaqLists(void) {
 /* Data Acquisition Event Processor                                         */
 /****************************************************************************/
 
+#ifdef XCP_ENABLE_DAQ_VLSD
+
+// Trigger a VLSD DAQ list (docs/VLSD.md)
+// The single ODT entry points to the 32 bit length field, the data follows it
+// The sample is sent in consecutive DTOs with ODT numbers 0..n, the first DTO carries the timestamp and the length
+// The length is read once, a length larger than XCP_DAQ_VLSD_MAX_LENGTH is sent as 0 without data
+#ifdef XCP_ENABLE_DAQ_ADDREXT
+static void XcpTriggerVlsdDaqList_(tQueueHandle queue_handle, uint16_t daq, int count, const uint8_t **bases, uint64_t clock) {
+#else
+static void XcpTriggerVlsdDaqList_(tQueueHandle queue_handle, uint16_t daq, const uint8_t *base, uint64_t clock) {
+#endif
+
+    uint32_t e = DaqListOdtTable[DaqListFirstOdt(daq)].first_odt_entry;
+#ifdef XCP_ENABLE_DAQ_ADDREXT
+    uint8_t ext = DaqListOdtEntryAddrExtTable[e];
+#if defined(XCP_ENABLE_TEST_CHECKS) && !defined(NDEBUG)
+    assert(ext < count && (bases[ext] != NULL || XcpAddrIsAbs(ext)));
+#else
+    (void)count;
+#endif
+    const uint8_t *src = (const uint8_t *)((uintptr_t)bases[ext] + DaqListOdtEntryAddrTable[e]);
+#else
+    const uint8_t *src = &base[DaqListOdtEntryAddrTable[e]];
+#endif
+
+    uint32_t length;
+    memcpy(&length, src, sizeof(length));
+    if (length > XCP_DAQ_VLSD_MAX_LENGTH) {
+        DBG_PRINTF_ERROR("VLSD DAQ list %u: length %u exceeds the maximum %u, sent as 0\n", daq, length, (uint32_t)XCP_DAQ_VLSD_MAX_LENGTH);
+        length = 0;
+    }
+    src += sizeof(length);
+
+    uint32_t remaining = length;
+    uint8_t odt = 0;
+    do {
+        uint16_t hs = (odt == 0) ? (ODT_HEADER_SIZE + ODT_TIMESTAMP_SIZE + sizeof(length)) : ODT_HEADER_SIZE;
+        uint16_t n = (remaining > (uint32_t)(XCPTL_MAX_DTO_SIZE - hs)) ? (uint16_t)(XCPTL_MAX_DTO_SIZE - hs) : (uint16_t)remaining;
+
+        tQueueBuffer queue_buffer = queueAcquire(queue_handle, n + hs);
+        uint8_t *d0 = queue_buffer.buffer;
+        if (d0 == NULL) {
+#ifdef XCP_ENABLE_OVERRUN_INDICATION_PID
+            shared_mut.daq_overflow_count++;
+            DaqListState(daq) |= DAQ_STATE_OVERRUN;
+#endif
+            DBG_PRINTF4("DAQ queue overflow, VLSD daq=%u, odt=%u\n", daq, odt);
+            return; // Skip the rest of the sample, the client discards it
+        }
+
+        // ODT header (ODT8,FIL8,DAQ16 or ODT8,DAQ8)
+        d0[0] = odt;
+#if ODT_HEADER_SIZE == 4
+        d0[1] = 0xAA; // Align byte
+        *((uint16_t *)&d0[2]) = daq;
+#else
+        d0[1] = (uint8_t)daq;
+#endif
+#ifdef XCP_ENABLE_OVERRUN_INDICATION_PID
+        if ((DaqListState(daq) & DAQ_STATE_OVERRUN) != 0) {
+            d0[0] |= 0x80; // Set MSB of ODT number
+            DaqListState(daq) &= (uint8_t)(~DAQ_STATE_OVERRUN);
+        }
+#endif
+        if (odt == 0) {
+            *((uint32_t *)&d0[ODT_HEADER_SIZE]) = (uint32_t)clock;
+            memcpy(&d0[ODT_HEADER_SIZE + ODT_TIMESTAMP_SIZE], &length, sizeof(length));
+        }
+
+        memcpy(&d0[hs], src, n);
+        src += n;
+        remaining -= n;
+        odt++;
+
+        queuePush(queue_handle, &queue_buffer, DaqListPriority(daq) != 0 && remaining == 0);
+
+    } while (remaining > 0);
+}
+
+#endif // XCP_ENABLE_DAQ_VLSD
+
 // Trigger DAQ list
 #ifdef XCP_ENABLE_DAQ_ADDREXT
 static void XcpTriggerDaqList_(tQueueHandle queue_handle, uint16_t daq, int count, const uint8_t **bases, uint64_t clock) {
@@ -1596,6 +1701,17 @@ static void XcpTriggerDaqList_(tQueueHandle queue_handle, uint16_t daq, const ui
 #endif
     uint8_t *d0;
     uint16_t odt, hs;
+
+#ifdef XCP_ENABLE_DAQ_VLSD
+    if ((DaqListMode(daq) & DAQ_MODE_VLSD) != 0) {
+#ifdef XCP_ENABLE_DAQ_ADDREXT
+        XcpTriggerVlsdDaqList_(queue_handle, daq, count, bases, clock);
+#else
+        XcpTriggerVlsdDaqList_(queue_handle, daq, base, clock);
+#endif
+        return;
+    }
+#endif
 
     // Outer loop
     // Loop over all ODTs of the current DAQ list
@@ -2630,6 +2746,10 @@ static uint8_t XcpAsyncCommand(bool async, const uint32_t *cmdBuf, uint8_t cmdLe
                 error(CRC_OUT_OF_RANGE); // none of these modes implemented
             if ((mode & DAQ_MODE_TIMESTAMP) == 0)
                 error(CRC_CMD_SYNTAX); // timestamp is fixed on
+#ifndef XCP_ENABLE_DAQ_VLSD
+            if ((mode & DAQ_MODE_VLSD) != 0)
+                error(CRC_OUT_OF_RANGE); // VLSD DAQ lists not enabled (OPTION_DAQ_VLSD)
+#endif
             check_error(XcpSetDaqListMode(daq, event, mode, prescaler, prio));
             break;
         }
@@ -2673,7 +2793,11 @@ static uint8_t XcpAsyncCommand(bool async, const uint32_t *cmdBuf, uint8_t cmdLe
                 error(CRC_OUT_OF_RANGE);
             CRM_LEN = CRM_START_STOP_DAQ_LIST_LEN;
             CRM_START_STOP_DAQ_LIST_FIRST_PID = 0; // PID one byte header type not supported
-            if (mode == 2) {                       // select
+#ifdef XCP_ENABLE_DAQ_VLSD
+            if ((mode == 1 || mode == 2) && !XcpCheckVlsdDaqList(daq))
+                error(CRC_DAQ_CONFIG);
+#endif
+            if (mode == 2) { // select
                 DaqListStateMut(daq) |= DAQ_STATE_SELECTED;
             } else if (mode == 1) { // start
 #ifdef XCP_ENABLE_TEST_CHECKS
@@ -2702,6 +2826,10 @@ static uint8_t XcpAsyncCommand(bool async, const uint32_t *cmdBuf, uint8_t cmdLe
                 if (!XcpCheckDaqLists(DAQ_STATE_SELECTED, XCP_UNDEFINED_EVENT_ID))
                     error(CRC_DAQ_CONFIG);
 #endif
+#ifdef XCP_ENABLE_DAQ_VLSD
+                if (!XcpCheckSelectedVlsdDaqLists())
+                    error(CRC_DAQ_CONFIG);
+#endif
                 if (!ApplXcpPrepareDaq())
                     error(CRC_RESOURCE_TEMPORARY_NOT_ACCESSIBLE);
                 break;
@@ -2717,6 +2845,10 @@ static uint8_t XcpAsyncCommand(bool async, const uint32_t *cmdBuf, uint8_t cmdLe
                 }
                 // Prepare is optional; validate before acknowledging start or changing DAQ states.
                 if (!XcpCheckDaqLists(DAQ_STATE_SELECTED, XCP_UNDEFINED_EVENT_ID))
+                    error(CRC_DAQ_CONFIG);
+#endif
+#ifdef XCP_ENABLE_DAQ_VLSD
+                if (!XcpCheckSelectedVlsdDaqLists())
                     error(CRC_DAQ_CONFIG);
 #endif
                 XcpSendResponse(async, &CRM, CRM_LEN); // Transmit response first and then start DAQ

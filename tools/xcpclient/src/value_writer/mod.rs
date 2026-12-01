@@ -259,7 +259,8 @@ impl DaqWriter for ValueWriter {
         let mut store = self.0.0.lock();
         store.signals.clear();
         store.by_name.clear();
-        for (daq, daq_list) in layout.daq_lists.iter().enumerate() {
+        // VLSD objects have no value, they are not in the store
+        for (daq, daq_list) in layout.daq_lists.iter().enumerate().filter(|(_, d)| d.vlsd.is_none()) {
             for entry in &daq_list.entries {
                 let index = store.signals.len();
                 store.by_name.insert(entry.name.clone(), index);
@@ -281,6 +282,9 @@ impl DaqWriter for ValueWriter {
     }
 
     fn write(&mut self, sample: &DaqSample) -> io::Result<()> {
+        if sample.daq_list.vlsd.is_some() {
+            return Ok(());
+        }
         let mut store = self.0.0.lock();
         let store = &mut *store;
         let daq = sample.daq as usize;
@@ -335,6 +339,11 @@ impl DaqWriter for ValueWriter {
         store.window = None;
         Ok(())
     }
+
+    // Skips VLSD DAQ lists, a measurement with VLSD objects keeps the values of its other signals
+    fn supports_vlsd(&self) -> bool {
+        true
+    }
 }
 
 //--------------------------------------------------------------------------------------------------------------------------------------------------
@@ -343,7 +352,7 @@ impl DaqWriter for ValueWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xcp_client::{A2lAddr, A2lTypeEncoding, OdtEntry, XcpDaqList};
+    use crate::xcp_client::{A2lAddr, A2lTypeEncoding, OdtEntry, VlsdType, XcpDaqList};
 
     fn entry(name: &str, size: usize, encoding: A2lTypeEncoding, dim: [u16; 2], offset: u16, conversion: A2lConversion) -> OdtEntry {
         OdtEntry {
@@ -368,6 +377,7 @@ mod tests {
                 entry("array", 1, A2lTypeEncoding::Unsigned, [4, 1], 4, none()),
             ],
             odt_sizes: Vec::new(),
+            vlsd: None,
             size: 8,
         };
         let slow = XcpDaqList {
@@ -375,6 +385,7 @@ mod tests {
             event_name: Some("slow".to_string()),
             entries: vec![entry("state", 1, A2lTypeEncoding::Unsigned, [1, 1], 0, none())],
             odt_sizes: Vec::new(),
+            vlsd: None,
             size: 1,
         };
         DaqLayout::new(4, 1, vec![task, slow])
@@ -516,6 +527,7 @@ mod tests {
                 event_name: None,
                 entries: vec![entry("other", 1, A2lTypeEncoding::Unsigned, [1, 1], 0, A2lConversion::new(None, None, ""))],
                 odt_sizes: Vec::new(),
+                vlsd: None,
                 size: 1,
             }],
         );
@@ -526,5 +538,30 @@ mod tests {
         assert_eq!(store.last_value("other"), LastValue::NoSample { event_name: None });
         // A sample of a DAQ list which does not exist is ignored
         write(&mut writer, &layout1, 1, &[1]);
+    }
+
+    // A VLSD DAQ list is skipped: its object has no value, the other signals have
+    #[test]
+    fn test_vlsd_skipped() {
+        let mut daq_lists = layout().daq_lists;
+        daq_lists.push(XcpDaqList {
+            event_id: 0,
+            event_name: Some("task".to_string()),
+            entries: vec![entry("object", 1, A2lTypeEncoding::Blob, [32, 1], 4, A2lConversion::new(None, None, ""))],
+            odt_sizes: Vec::new(),
+            vlsd: Some(VlsdType::default()),
+            size: 4 + 32,
+        });
+        let layout = DaqLayout::new(4, 1, daq_lists);
+        let store = ValueStore::new();
+        let mut writer = store.writer();
+        assert!(writer.supports_vlsd());
+        writer.start(&layout, 0).unwrap();
+        assert_eq!(store.counts(), (4, 3));
+        assert!(!store.contains("object"));
+        write(&mut writer, &layout, 2, &[3, 0, 0, 0, 1, 2, 3]);
+        assert_eq!(store.last_value("object"), LastValue::NotMeasured);
+        write(&mut writer, &layout, 1, &[1]);
+        assert!(matches!(store.last_value("state"), LastValue::Value { .. }));
     }
 }

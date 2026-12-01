@@ -339,9 +339,11 @@ impl XcpClient {
         Ok(())
     }
 
-    pub(super) async fn set_daq_list_mode(&mut self, daq: u16, eventchannel: u16) -> Result<(), Box<dyn Error>> {
+    /// vlsd sets the XCPlite mode bit DAQ_MODE_VLSD, see docs/VLSD.md
+    pub(super) async fn set_daq_list_mode(&mut self, daq: u16, eventchannel: u16, vlsd: bool) -> Result<(), Box<dyn Error>> {
         const XCP_DAQ_MODE_TIMESTAMP: u8 = 0x10; // Timestamp always on, no other mode supported by XCPlite
-        let mode: u8 = XCP_DAQ_MODE_TIMESTAMP;
+        const XCP_DAQ_MODE_VLSD: u8 = 0x80; // XCPlite extension, variable length DAQ list
+        let mode: u8 = if vlsd { XCP_DAQ_MODE_TIMESTAMP | XCP_DAQ_MODE_VLSD } else { XCP_DAQ_MODE_TIMESTAMP };
         let priority = 0x00; // Always use priority 0, no DAQ list flush for specific events, priorization supported by XCPlite
         self.send_command(
             XcpCommandBuilder::new(CC_SET_DAQ_LIST_MODE)

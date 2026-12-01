@@ -341,6 +341,7 @@ mod tests {
                         entry("temperature", 4, A2lTypeEncoding::Float, 4, A2lConversion::new(Some(2.0), Some(-1.0), "°C")),
                     ],
                     odt_sizes: Vec::new(),
+                    vlsd: None,
                     size: 8,
                 },
                 XcpDaqList {
@@ -348,6 +349,7 @@ mod tests {
                     event_name: None,
                     entries: vec![entry("state", 1, A2lTypeEncoding::Unsigned, 0, A2lConversion::new(None, None, r#"0 "OFF" 1 "ON""#))],
                     odt_sizes: Vec::new(),
+                    vlsd: None,
                     size: 1,
                 },
             ],
@@ -516,6 +518,7 @@ mod tests {
                 event_name: None,
                 entries: vec![map, curve],
                 odt_sizes: Vec::new(),
+                vlsd: None,
                 size: 32,
             }],
         );

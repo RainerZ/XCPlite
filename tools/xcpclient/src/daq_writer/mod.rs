@@ -26,13 +26,20 @@
 //   The decoder reassembles the packets of a sample: the writers get one DaqSample with the DAQ header and the timestamp of ODT 0
 //   and the payload of all ODTs, without fill bytes. A sample with a lost ODT is dropped, the decoder resynchronizes with the
 //   next ODT 0.
+//
+//   A VLSD DAQ list (XcpDaqList::vlsd, docs/VLSD.md) has samples of variable size: the payload is a 32 bit length and the data,
+//   in as many DTOs (ODT numbers 0..n) as needed. The decoder reassembles them like the ODTs of a large signal, the size of the
+//   sample is the length + 4, fill bytes of the last DTO are removed. Only writers with VLSD support (DaqWriter::supports_vlsd)
+//   can be used with VLSD DAQ lists, with another writer the measurement is not started (error).
+//
+//   A writer whose start fails cancels the measurement start (error). A writer which fails later is stopped, the others go on.
 
 use std::io;
 
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
 
-use crate::xcp_client::{DAQ_TIMESTAMP_SIZE, DaqTimestampExtender, XcpDaqDecoder, XcpDaqList};
+use crate::xcp_client::{DAQ_TIMESTAMP_SIZE, DaqTimestampExtender, VLSD_LENGTH_SIZE, VLSD_MAX_DTO_COUNT, XcpDaqDecoder, XcpDaqList};
 
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // DaqLayout
@@ -120,6 +127,11 @@ pub trait DaqWriter: Send {
     /// Measurement stop, stop_ns is the newest timestamp of the measurement in ns
     /// Completes and flushes the output
     fn stop(&mut self, stop_ns: u64) -> io::Result<()>;
+
+    /// The writer handles samples of VLSD DAQ lists, which have a variable size (see XcpDaqList::vlsd_data)
+    fn supports_vlsd(&self) -> bool {
+        false
+    }
 }
 
 //--------------------------------------------------------------------------------------------------------------------------------------------------
@@ -166,6 +178,14 @@ impl DaqDecoder {
         self.writers = writers;
     }
 
+    /// Number of signals and DAQ lists of the measurement, from its DAQ layout, independent of the writers
+    /// A VLSD object is one signal in its own DAQ list. (0, 0) before the first measurement start
+    pub fn counts(&self) -> (usize, usize) {
+        self.layout
+            .as_ref()
+            .map_or((0, 0), |layout| (layout.daq_lists.iter().map(|d| d.entries.len()).sum(), layout.daq_lists.len()))
+    }
+
     // Parse the DAQ header, returns DAQ list number and ODT number
     fn parse_header(&self, buf: &[u8]) -> Option<(u16, u8)> {
         let header_size = self.header_size as usize;
@@ -183,6 +203,7 @@ struct DaqAssembly {
     next_odt: usize, // Next ODT expected
     lost: u32,       // Packets lost before ODT 0
     timestamp: u64,  // 64 bit timestamp in raw ticks
+    size: usize,     // Payload size of the complete sample
 }
 
 // Call a writer function for all writers, a writer which fails is removed
@@ -210,7 +231,7 @@ impl XcpDaqDecoder for DaqDecoder {
     }
 
     // Measurement start
-    fn start(&mut self, daq_lists: Vec<XcpDaqList>, timestamp: u64) {
+    fn start(&mut self, daq_lists: Vec<XcpDaqList>, timestamp: u64) -> io::Result<()> {
         let layout = DaqLayout::new(self.header_size as usize, self.timestamp_resolution, daq_lists);
         self.last_timestamp_ns = timestamp * self.timestamp_resolution;
         self.daq_timestamp = vec![timestamp; layout.daq_lists.len()];
@@ -222,8 +243,16 @@ impl XcpDaqDecoder for DaqDecoder {
         self.assembly = (0..layout.daq_lists.len()).map(|_| None).collect();
         self.timestamp_extender = DaqTimestampExtender::new(timestamp);
         let start_ns = self.last_timestamp_ns;
-        for_each_writer(&mut self.writers, |w| w.start(&layout, start_ns));
+        // All writers are checked before the first one is started, it may create its file
+        let vlsd = layout.daq_lists.iter().any(|d| d.vlsd.is_some());
+        if let Some(w) = self.writers.iter().find(|w| vlsd && !w.supports_vlsd()) {
+            return Err(io::Error::other(format!("{} output: VLSD (variable length) signals are not supported", w.name())));
+        }
+        for w in &mut self.writers {
+            w.start(&layout, start_ns).map_err(|e| io::Error::other(format!("{} output: {}", w.name(), e)))?;
+        }
         self.layout = Some(layout);
+        Ok(())
     }
 
     // Measurement stop
@@ -240,8 +269,12 @@ impl XcpDaqDecoder for DaqDecoder {
         self.lost_count += lost as usize;
 
         // Only DAQ lists and ODTs of the measurement setup are expected, ignore anything else
+        let odt_count = |daq: u16| {
+            let daq_list = &layout.daq_lists[daq as usize];
+            if daq_list.vlsd.is_some() { VLSD_MAX_DTO_COUNT } else { daq_list.odt_count() }
+        };
         let (daq, odt) = match self.parse_header(buf) {
-            Some((daq, odt)) if (daq as usize) < layout.daq_lists.len() && (odt as usize) < layout.daq_lists[daq as usize].odt_count() => (daq, odt as usize),
+            Some((daq, odt)) if (daq as usize) < layout.daq_lists.len() && (odt as usize) < odt_count(daq) => (daq, odt as usize),
             Some((daq, odt)) => {
                 warn!(
                     "Unexpected DAQ packet ignored: daq={}, odt={}, len={}, {} DAQ lists configured",
@@ -272,11 +305,26 @@ impl XcpDaqDecoder for DaqDecoder {
 
         // ODT 0: timestamp, a single ODT is a complete sample
         // ODT 1..: append to the sample which is being reassembled, if it is the next ODT, else the sample is incomplete
+        // VLSD: the size of the sample is the length in ODT 0 + 4, a DTO holds as many bytes as it has
+        let mut sample_size = daq_list.size;
         let assembly = if odt == 0 {
             if self.assembly[daq as usize].take().is_some() {
                 self.dropped_count += 1; // ODT 0 before the last ODT of the previous sample
             }
-            let packet_size = payload_offset + daq_list.odt_size(0);
+            let mut packet_size = payload_offset + daq_list.odt_size(0);
+            if daq_list.vlsd.is_some() {
+                let Some(length) = buf.get(payload_offset..payload_offset + VLSD_LENGTH_SIZE) else {
+                    warn!("DAQ packet too short ignored: daq={}, odt=0, len={}", daq, buf.len());
+                    return;
+                };
+                sample_size = VLSD_LENGTH_SIZE + u32::from_le_bytes([length[0], length[1], length[2], length[3]]) as usize;
+                if sample_size > daq_list.size {
+                    warn!("VLSD sample too long ignored: daq={}, size={}, maximum={}", daq, sample_size, daq_list.size);
+                    self.dropped_count += 1;
+                    return;
+                }
+                packet_size = buf.len().min(payload_offset + sample_size);
+            }
             if buf.len() < packet_size {
                 warn!("DAQ packet too short ignored: daq={}, odt=0, len={}", daq, buf.len());
                 return;
@@ -292,16 +340,17 @@ impl XcpDaqDecoder for DaqDecoder {
                 warn!("Timestamp of daq {} declining {} -> {}", daq, t_last, t);
             }
             self.daq_timestamp[daq as usize] = t;
-            if daq_list.odt_count() == 1 {
+            if packet_size == payload_offset + sample_size || (daq_list.vlsd.is_none() && daq_list.odt_count() == 1) {
                 None // Complete sample in buf
             } else {
-                let mut packet = Vec::with_capacity(payload_offset + daq_list.size);
+                let mut packet = Vec::with_capacity(payload_offset + sample_size);
                 packet.extend_from_slice(&buf[..packet_size]);
                 self.assembly[daq as usize] = Some(DaqAssembly {
                     packet,
                     next_odt: 1,
                     lost,
                     timestamp: t,
+                    size: sample_size,
                 });
                 return;
             }
@@ -309,22 +358,29 @@ impl XcpDaqDecoder for DaqDecoder {
             let Some(mut assembly) = self.assembly[daq as usize].take() else {
                 return; // ODT of a sample which is incomplete, wait for the next ODT 0
             };
-            let size = daq_list.odt_size(odt);
-            if assembly.next_odt != odt || buf.len() < header_size + size {
+            let missing = assembly.size - (assembly.packet.len() - payload_offset);
+            let size = if daq_list.vlsd.is_some() {
+                buf.len().saturating_sub(header_size).min(missing)
+            } else {
+                daq_list.odt_size(odt)
+            };
+            if assembly.next_odt != odt || size == 0 || buf.len() < header_size + size {
                 self.dropped_count += 1; // Out of sequence or too short
                 return;
             }
             assembly.packet.extend_from_slice(&buf[header_size..header_size + size]);
             assembly.next_odt += 1;
-            if assembly.next_odt < daq_list.odt_count() {
+            if assembly.packet.len() < payload_offset + assembly.size {
                 self.assembly[daq as usize] = Some(assembly);
                 return;
             }
             Some(assembly) // Complete
         };
 
+        // A VLSD sample in one DTO is passed without the fill bytes of the transport layer
         let (packet, lost, t) = match &assembly {
             Some(a) => (a.packet.as_slice(), a.lost, a.timestamp),
+            None if daq_list.vlsd.is_some() => (&buf[..payload_offset + sample_size], lost, self.daq_timestamp[daq as usize]),
             None => (buf, lost, self.daq_timestamp[daq as usize]),
         };
         let time_ns = t * self.timestamp_resolution;
@@ -370,7 +426,7 @@ impl XcpDaqDecoder for DaqDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xcp_client::{A2lAddr, A2lConversion, A2lType, A2lTypeEncoding, OdtEntry};
+    use crate::xcp_client::{A2lAddr, A2lConversion, A2lType, A2lTypeEncoding, OdtEntry, VlsdType};
     use std::sync::{Arc, Mutex};
 
     // Records what it gets
@@ -422,6 +478,7 @@ mod tests {
                 offset: 0,
             }],
             odt_sizes: Vec::new(),
+            vlsd: None,
             size: 2,
         }
     }
@@ -444,7 +501,7 @@ mod tests {
             log: Arc::clone(&log),
             fail_after: None,
         })]);
-        d.start(vec![daq_list()], 0x1_0000_0000);
+        d.start(vec![daq_list()], 0x1_0000_0000).unwrap();
         d.decode(0, &packet(5, 42));
         d.decode(3, &packet(7, 43));
         d.decode(0, &[1, 0xAA, 0, 0, 0, 0, 0, 0]); // ODT 1, ignored
@@ -460,7 +517,7 @@ mod tests {
         assert_eq!(d.get_lost_count(), 3);
 
         // A new measurement resets the lost count
-        d.start(vec![daq_list()], 0);
+        d.start(vec![daq_list()], 0).unwrap();
         assert_eq!(d.get_lost_count(), 0);
     }
 
@@ -473,7 +530,7 @@ mod tests {
             log: Arc::clone(&log),
             fail_after: Some(1),
         })]);
-        d.start(vec![daq_list()], 0);
+        d.start(vec![daq_list()], 0).unwrap();
         for i in 0..4 {
             d.decode(0, &packet(i, i as u16));
         }
@@ -538,13 +595,14 @@ mod tests {
                 offset: 0,
             }],
             odt_sizes: vec![4, 6, 2],
+            vlsd: None,
             size: 12,
         };
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut d = DaqDecoder::new();
         d.set_daq_properties(1, 4);
         d.set_writers(vec![Box::new(PayloadRecorder { log: Arc::clone(&log) })]);
-        d.start(vec![daq_list(), image], 0);
+        d.start(vec![daq_list(), image], 0).unwrap();
 
         // Complete sample, interleaved with a sample of the DAQ list with one ODT
         d.decode(2, &odt_packet(1, 0, 10, &[0, 1, 2, 3]));
@@ -579,5 +637,119 @@ mod tests {
         assert_eq!(d.get_dropped_count(), 3);
         assert_eq!(d.get_lost_count(), 3);
         assert_eq!(d.get_byte_count(), 4 + 12 + 12);
+    }
+
+    // Records the data of each VLSD sample: lost, time_ns, payload (length and data)
+    type VlsdLog = Arc<Mutex<Vec<(u32, u64, Vec<u8>)>>>;
+    struct VlsdRecorder {
+        log: VlsdLog,
+    }
+
+    impl DaqWriter for VlsdRecorder {
+        fn name(&self) -> &'static str {
+            "VlsdRecorder"
+        }
+        fn start(&mut self, _layout: &DaqLayout, _start_ns: u64) -> io::Result<()> {
+            Ok(())
+        }
+        fn write(&mut self, s: &DaqSample) -> io::Result<()> {
+            assert_eq!(s.packet.len(), 8 + s.data.len()); // Without fill bytes
+            assert_eq!(s.daq_list.vlsd_data(s.data).map(|d| d.len() + 4), Some(s.data.len()));
+            self.log.lock().unwrap().push((s.lost, s.time_ns, s.data.to_vec()));
+            Ok(())
+        }
+        fn stop(&mut self, _stop_ns: u64) -> io::Result<()> {
+            Ok(())
+        }
+        fn supports_vlsd(&self) -> bool {
+            true
+        }
+    }
+
+    // DTO of the VLSD DAQ list 0, the timestamp in ODT 0, fill bytes of the transport layer only in the last DTO of a sample
+    fn vlsd_packet(odt: u8, timestamp: u32, payload: &[u8], fill: usize) -> Vec<u8> {
+        let mut p = vec![odt, 0xAA, 0, 0];
+        if odt == 0 {
+            p.extend(timestamp.to_le_bytes());
+        }
+        p.extend(payload);
+        p.extend(std::iter::repeat_n(0xEE, fill));
+        p
+    }
+
+    // VLSD DAQ list with a 32 byte object: samples of variable size in one or more DTOs, fill bytes removed,
+    // a sample with a lost DTO or a length above the maximum is dropped, a writer without VLSD support cancels the start
+    #[test]
+    fn test_daq_decoder_vlsd() {
+        let vlsd = || XcpDaqList {
+            event_id: 1,
+            event_name: None,
+            entries: vec![OdtEntry {
+                name: "object".to_string(),
+                a2l_type: A2lType {
+                    size: 1,
+                    encoding: A2lTypeEncoding::Blob,
+                },
+                dim: [32, 1],
+                a2l_addr: A2lAddr { ext: 0, addr: 4, event: Some(1) },
+                conversion: A2lConversion::default(),
+                offset: 4,
+            }],
+            odt_sizes: Vec::new(),
+            vlsd: Some(VlsdType::default()),
+            size: 4 + 32,
+        };
+        let plain_log = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut d = DaqDecoder::new();
+        d.set_daq_properties(1, 4);
+        d.set_writers(vec![
+            Box::new(VlsdRecorder { log: Arc::clone(&log) }),
+            Box::new(Recorder {
+                log: Arc::clone(&plain_log),
+                fail_after: None,
+            }),
+        ]);
+        let e = d.start(vec![vlsd()], 0).unwrap_err();
+        assert_eq!(e.to_string(), "Recorder output: VLSD (variable length) signals are not supported");
+        assert!(plain_log.lock().unwrap().is_empty());
+        assert_eq!(d.counts(), (0, 0));
+
+        d.set_writers(vec![Box::new(VlsdRecorder { log: Arc::clone(&log) })]);
+        d.start(vec![vlsd()], 0).unwrap();
+        assert_eq!(d.counts(), (1, 1));
+        let data: Vec<u8> = (100..132).collect();
+        let len = |n: u32| n.to_le_bytes().to_vec();
+
+        // One DTO with 3 fill bytes
+        d.decode(0, &vlsd_packet(0, 10, &[len(5), data[..5].to_vec()].concat(), 3));
+        // Three DTOs, ODT numbers 0..2, fill bytes in the last one
+        d.decode(0, &vlsd_packet(0, 20, &[len(12), data[..4].to_vec()].concat(), 0));
+        d.decode(0, &vlsd_packet(1, 0, &data[4..10], 0));
+        d.decode(0, &vlsd_packet(2, 0, &data[10..12], 2));
+        // Length 0
+        d.decode(0, &vlsd_packet(0, 30, &len(0), 0));
+        // Length above the maximum of 32 bytes, dropped
+        d.decode(0, &vlsd_packet(0, 40, &[len(33), data[..4].to_vec()].concat(), 0));
+        // Lost DTO in the middle of a sample, dropped
+        d.decode(0, &vlsd_packet(0, 50, &[len(12), data[..4].to_vec()].concat(), 0));
+        d.decode(1, &vlsd_packet(2, 0, &data[10..12], 0));
+        // Maximum length, 32 bytes in 2 DTOs
+        d.decode(0, &vlsd_packet(0, 60, &[len(32), data[..20].to_vec()].concat(), 0));
+        d.decode(0, &vlsd_packet(1, 0, &data[20..32], 0));
+        d.stop();
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                (0, 10, [len(5), data[..5].to_vec()].concat()),
+                (0, 20, [len(12), data[..12].to_vec()].concat()),
+                (0, 30, len(0)),
+                (0, 60, [len(32), data.clone()].concat()),
+            ]
+        );
+        assert_eq!(d.get_event_count(), 4);
+        assert_eq!(d.get_dropped_count(), 2);
+        assert_eq!(d.get_byte_count(), 9 + 16 + 4 + 36);
     }
 }

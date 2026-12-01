@@ -16,7 +16,7 @@
 // (EPK mismatch) are callbacks, output to the console is left to the caller.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[allow(unused_imports)]
@@ -37,8 +37,8 @@ mod default_event;
 pub use default_event::DefaultEvent;
 
 mod description;
-pub use description::A2lOptions;
 pub(crate) use description::a2l_file_path;
+pub use description::{A2lOptions, DEFAULT_MAX_STRUCT_ARRAY};
 
 // The session actor of the MCP server mode
 mod actor;
@@ -286,6 +286,17 @@ impl MeasurementSummary {
                 "{} incomplete samples of DAQ lists with more than one ODT dropped, an ODT was lost or out of sequence",
                 self.dropped_count
             );
+        }
+    }
+}
+
+// Delete the output files of a measurement which was not started
+fn remove_files(files: &[&str]) {
+    for file in files {
+        match std::fs::remove_file(file) {
+            Ok(()) => debug!("Output file {} deleted, the measurement was not started", file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!("Output file {} of the measurement which was not started could not be deleted: {}", file, e),
         }
     }
 }
@@ -741,10 +752,17 @@ impl Session {
         }
 
         // Measurement data output
+        // The files created here are deleted, when the measurement is not started
+        let new_files: Vec<&str> = [&options.csv, &options.mdf, &options.mcap, &options.perfetto]
+            .into_iter()
+            .filter(|file| !file.is_empty() && !Path::new(file.as_str()).exists())
+            .map(String::as_str)
+            .collect();
         let mut all_writers = match create_daq_writers(options, &self.ecu_name, &contexts, &trace_signals) {
             Ok(writers) => writers,
             Err(e) => {
                 self.xcp_client.abort_measurement(false);
+                remove_files(&new_files);
                 return Err(e);
             }
         };
@@ -761,8 +779,9 @@ impl Session {
             self.measurement_start = None;
             self.xcp_client.abort_measurement(false);
             if let Some(daq_decoder) = &self.daq_decoder {
-                daq_decoder.lock().set_writers(Vec::new());
+                daq_decoder.lock().set_writers(Vec::new()); // Closes the files
             }
+            remove_files(&new_files);
             return Err(e.into());
         }
         Ok(())
@@ -777,6 +796,15 @@ impl Session {
     pub fn measurement_progress(&self) -> Option<MeasurementSummary> {
         let elapsed_us = self.measurement_start?.elapsed().as_micros();
         self.measurement_summary(elapsed_us)
+    }
+
+    /// Number of signals and DAQ lists of the running measurement, (0, 0) if no measurement is running
+    /// From the DAQ layout, not from a writer: a writer without VLSD support is stopped at the start of a VLSD measurement
+    pub fn measurement_counts(&self) -> (usize, usize) {
+        match (&self.measurement_start, &self.daq_decoder) {
+            (Some(_), Some(daq_decoder)) => daq_decoder.lock().counts(),
+            _ => (0, 0),
+        }
     }
 
     // Statistics from the DAQ decoder
@@ -819,6 +847,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The output files of a measurement which was not started are deleted, a missing file is no error
+    #[test]
+    fn test_remove_files() {
+        let file = std::env::temp_dir().join(format!("xcpclient_test_remove_files_{}.mf4", std::process::id()));
+        std::fs::write(&file, b"").unwrap();
+        let name = file.to_str().unwrap();
+        remove_files(&[name, "no_such_file.mcap"]);
+        assert!(!file.exists());
+    }
 
     // A number of any type is a parameter value, integers keep their value exactly
     #[test]

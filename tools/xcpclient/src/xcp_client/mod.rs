@@ -35,6 +35,7 @@ pub use a2l::provide_aml;
 mod cal;
 mod daq;
 pub use daq::XcpMeasurementInfo;
+use daq::{is_characteristic, is_struct_array};
 mod protocol;
 mod transport;
 

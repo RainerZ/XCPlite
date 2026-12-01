@@ -29,6 +29,11 @@ impl XcpClient {
         let registry = self.registry()?;
         match registry.instance_list.get_instance(name, xcp_registry::McObjectType::Characteristic, None) {
             None => Err(Box::new(XcpError::new(ERROR_NOT_FOUND, 0)) as Box<dyn Error>),
+            Some(instance) if is_struct_array(instance) => Err(format!(
+                "Characteristic {} is an array of structs which is not unrolled (--max-struct-array), it can not be calibrated",
+                name
+            )
+            .into()),
             Some(instance) => {
                 let (ext, addr) = instance.get_address().get_a2l_addr(registry);
                 let a2l_addr: A2lAddr = A2lAddr { ext, addr, event: None };
@@ -422,11 +427,11 @@ mod tests {
         client
     }
 
-    // A typedef instance is not a basic type value, this is an error, not a panic
+    // A typedef instance is not a basic type value, it is not listed and calibrating it is an error, not a panic
     #[tokio::test]
     async fn create_calibration_object_of_struct_instance_fails() {
         let mut client = new_client(struct_characteristic_registry());
-        assert_eq!(client.find_characteristics(".*"), vec!["parameters".to_string()]);
+        assert!(client.find_characteristics(".*").is_empty());
         assert!(client.create_calibration_object("parameters").await.is_err());
     }
 

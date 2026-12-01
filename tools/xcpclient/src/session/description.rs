@@ -23,6 +23,9 @@ use crate::xcp_client::provide_aml;
 //------------------------------------------------------------------------
 // A2lOptions
 
+/// Default of A2lOptions::max_struct_array, see the command line option --max-struct-array
+pub const DEFAULT_MAX_STRUCT_ARRAY: usize = 16;
+
 /// Where the A2L file comes from and how it is created, see the command line options of the same names
 #[derive(Debug, Clone)]
 pub struct A2lOptions {
@@ -42,6 +45,8 @@ pub struct A2lOptions {
     pub fix_a2l: bool,
     /// Embed the A2ML description into a created A2L file
     pub embed_aml: bool,
+    /// Arrays of structs with more elements are not unrolled into basic type variables, 0 = no limit
+    pub max_struct_array: usize,
     /// Name of the ELF file
     pub elf: String,
     /// Upload the ELF file from the XCP server
@@ -72,6 +77,7 @@ impl Default for A2lOptions {
             create_a2l_template: false,
             fix_a2l: false,
             embed_aml: false,
+            max_struct_array: DEFAULT_MAX_STRUCT_ARRAY,
             elf: String::new(),
             upload_elf: false,
             elf_unit_limit_min: 0,
@@ -262,6 +268,7 @@ impl Session {
             reg.application.set_info(self.ecu_name.clone(), "-", 0);
         }
         reg.set_flatten_typedefs_mode(false);
+        reg.set_flatten_array_limit((options.max_struct_array > 0).then_some(options.max_struct_array));
         reg.set_prefix_names_mode(false);
         reg.set_a2ml_mode(if options.embed_aml { McA2mlMode::Embed } else { McA2mlMode::Include });
 
@@ -536,6 +543,7 @@ impl Session {
         // The A2L file keeps the typedef structure, but xcp_client supports only basic type instances (see load_a2l_file_into_registry):
         // flatten the registry like loading an A2L file does, so listing, calibration and measurement work the same as with a loaded A2L file
         reg.flatten_typedefs();
+        crate::xcp_client::XcpClient::warn_struct_arrays(reg);
 
         Ok(default_event_id)
     }

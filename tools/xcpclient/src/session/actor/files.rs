@@ -129,6 +129,7 @@ impl SessionActor {
         // An A2L file which gets the name of the target is written to the directory of the session, not to the working directory
         let mut options = A2lOptions {
             default_event,
+            max_struct_array: self.defaults.max_struct_array,
             a2l_dir: self.defaults.file_dir.to_string_lossy().into_owned(),
             ..Default::default()
         };
@@ -245,6 +246,7 @@ impl SessionActor {
             elf_unit_filter: request.unit_filter.clone().unwrap_or_default(),
             elf_skip_no_metadata: request.skip_no_metadata,
             default_event,
+            max_struct_array: self.defaults.max_struct_array,
             ..Default::default()
         };
 

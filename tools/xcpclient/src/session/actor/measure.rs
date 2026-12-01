@@ -483,7 +483,7 @@ impl SessionActor {
             }
         }
 
-        let (signals, daq_lists) = self.values.counts();
+        let (signals, daq_lists) = session.measurement_counts();
         let duration = (request.duration_s > 0).then(|| Duration::from_secs(request.duration_s));
         let mut lines = vec![format!(
             "Measurement started: {} in {}, {}.",

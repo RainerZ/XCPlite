@@ -77,6 +77,8 @@ pub struct SessionDefaults {
     /// ELF file to create the A2L file from, empty: none
     pub elf: String,
     pub default_event: Option<DefaultEvent>,
+    /// Arrays of structs with more elements are not unrolled into basic type variables, 0 = no limit (--max-struct-array)
+    pub max_struct_array: usize,
     /// Directory for the files the session writes on its own: an uploaded A2L file, XCP_104.aml, an A2L file created from an
     /// ELF file without a given name. It is created when needed, see default_file_dir
     pub file_dir: PathBuf,
@@ -1027,6 +1029,7 @@ mod tests {
             a2l: String::new(),
             elf: String::new(),
             default_event: None,
+            max_struct_array: crate::session::DEFAULT_MAX_STRUCT_ARRAY,
             file_dir: std::env::temp_dir().join("xcpclient-test"),
         }
     }
@@ -1064,6 +1067,21 @@ mod tests {
             .unwrap();
         assert!(create.create_a2l && create.a2l.is_empty());
         assert_eq!((create.elf.as_str(), create.a2l_dir.as_str()), ("app.elf", file_dir.as_str()));
+
+        // The limit for unrolling arrays of structs comes from the defaults (--max-struct-array)
+        let actor = SessionActor::new(SessionDefaults {
+            max_struct_array: 7,
+            ..defaults()
+        });
+        for request in [
+            LoadA2lRequest::default(),
+            LoadA2lRequest {
+                a2l: Some("my.a2l".to_string()),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(actor.description_options(&request).unwrap().max_struct_array, 7);
+        }
     }
 
     #[test]

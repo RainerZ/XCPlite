@@ -12,6 +12,12 @@ use super::types::{A2lAddr, A2lConversion, A2lType, A2lValue};
 /// xcpclient uses one ODT per DAQ list, so every DAQ packet has a timestamp
 pub(crate) const DAQ_TIMESTAMP_SIZE: usize = 4;
 
+/// Size of the length field of a VLSD sample, in front of the data
+pub(crate) const VLSD_LENGTH_SIZE: usize = 4;
+
+/// Maximum number of DTOs of a VLSD sample, the ODT number range of a DAQ list
+pub(crate) const VLSD_MAX_DTO_COUNT: usize = 0xFB;
+
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // OdtEntry — describes one DAQ signal entry in an ODT
 
@@ -98,7 +104,34 @@ pub struct XcpDaqList {
     /// Payload size of each ODT, empty for one ODT with size bytes
     pub odt_sizes: Vec<usize>,
     /// Payload size in bytes of all ODTs, without DAQ header and timestamp
+    /// The maximum size for a VLSD DAQ list
     pub size: usize,
+    /// VLSD DAQ list (docs/VLSD.md): the payload of a sample is the 32 bit length and the data of a variable length object,
+    /// sent in consecutive DTOs with ODT numbers 0..n, its only entry is the object (the BLOB) at offset VLSD_LENGTH_SIZE
+    /// The type of the data, None for other DAQ lists
+    pub vlsd: Option<VlsdType>,
+}
+
+/// Type of the data of a VLSD object, from the IDL annotation (ObjectDescription) of its BLOB
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VlsdType {
+    /// Fully scoped name of the IDL root type, e.g. foxglove::PointCloud, empty if the annotation has none
+    pub root_type: String,
+    /// IDL text of the root type and all types it uses
+    pub idl: String,
+}
+
+impl VlsdType {
+    /// From the text of the annotation: the CANape header <DynamicObject><RootType>...</RootType></DynamicObject>, then the IDL
+    pub fn from_annotation(text: &str) -> VlsdType {
+        let root_type = text
+            .split_once("<RootType>")
+            .and_then(|(_, s)| s.split_once("</RootType>"))
+            .map(|(s, _)| s.trim().to_string())
+            .unwrap_or_default();
+        let idl = text.split_once("</DynamicObject>").map_or(text, |(_, s)| s).trim().to_string();
+        VlsdType { root_type, idl }
+    }
 }
 
 impl XcpDaqList {
@@ -110,6 +143,13 @@ impl XcpDaqList {
     /// Payload size of ODT odt, without DAQ header and timestamp
     pub fn odt_size(&self, odt: usize) -> usize {
         if self.odt_sizes.is_empty() { self.size } else { self.odt_sizes[odt] }
+    }
+
+    /// The data of a VLSD sample, the payload without the length field, None if this is no VLSD DAQ list or the payload is too short
+    pub fn vlsd_data<'a>(&self, data: &'a [u8]) -> Option<&'a [u8]> {
+        self.vlsd.as_ref()?;
+        let length = u32::from_le_bytes(data.get(..VLSD_LENGTH_SIZE)?.try_into().ok()?) as usize;
+        data.get(VLSD_LENGTH_SIZE..VLSD_LENGTH_SIZE + length)
     }
 }
 
@@ -220,6 +260,17 @@ mod tests {
         assert!(!entry.is_array());
     }
 
+    // Root type and IDL from the ObjectDescription text, as written by XCPlite and by xcp-lite (trailing space), and without header
+    #[test]
+    fn test_vlsd_type_from_annotation() {
+        let t = VlsdType::from_annotation("<DynamicObject>\n<RootType>foxglove::PointCloud</RootType>\n</DynamicObject>\nmodule foxglove {\n};");
+        assert_eq!((t.root_type.as_str(), t.idl.as_str()), ("foxglove::PointCloud", "module foxglove {\n};"));
+        let t = VlsdType::from_annotation("<DynamicObject> \n<RootType>Vector::PointCloud</RootType>\n</DynamicObject>\nmodule Vector {};");
+        assert_eq!((t.root_type.as_str(), t.idl.as_str()), ("Vector::PointCloud", "module Vector {};"));
+        let t = VlsdType::from_annotation("module m { struct S { long x; }; };");
+        assert_eq!((t.root_type.as_str(), t.idl.as_str()), ("", "module m { struct S { long x; }; };"));
+    }
+
     // XCPlite sends a line with line end and terminating 0, the text ends at the 0
     #[test]
     fn test_serv_text_line() {
@@ -260,7 +311,8 @@ pub trait XcpDaqDecoder {
 
     /// Measurement start
     /// Decoding information: DAQ lists (event and ODT entry table, index is the DAQ list number) and 64 bit start timestamp
-    fn start(&mut self, daq_lists: Vec<XcpDaqList>, timestamp_raw64: u64);
+    /// An error cancels the measurement start, before DAQ is started on the XCP server
+    fn start(&mut self, daq_lists: Vec<XcpDaqList>, timestamp_raw64: u64) -> std::io::Result<()>;
 
     /// Measurement stop
     fn stop(&mut self) {}

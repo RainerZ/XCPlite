@@ -64,8 +64,9 @@ cpp_demangle = "0.5"
 
 # Registry
 # From crates.io
-xcp_registry = { version = "0.1", features = ["a2l_reader"] }
+xcp_registry = { version = "0.2", features = ["a2l_reader"] }
 # From a local clone of https://github.com/RainerZ/xcp-registry
+# Temporarily
 # xcp_registry = { path = "../../../xcp-registry/xcp_registry", features = ["a2l_reader"] }
 
 # Session actor: catch a panic of a command

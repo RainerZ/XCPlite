@@ -489,6 +489,8 @@ pub struct McpOptions {
     pub elf: String,
     /// Event for variables of an ELF file without a fixed event
     pub default_event: Option<DefaultEvent>,
+    /// Arrays of structs with more elements are not unrolled into basic type variables, 0 = no limit (--max-struct-array)
+    pub max_struct_array: usize,
     /// Directory for the files the server writes on its own: an uploaded A2L file, XCP_104.aml, an A2L file created from an
     /// ELF file without a given name. None: the cache directory of the user for xcpclient
     pub file_dir: Option<PathBuf>,
@@ -507,6 +509,7 @@ impl Default for McpOptions {
             a2l: String::new(),
             elf: String::new(),
             default_event: None,
+            max_struct_array: crate::session::DEFAULT_MAX_STRUCT_ARRAY,
             file_dir: None,
             read_only: false,
         }
@@ -543,6 +546,7 @@ pub async fn run(options: McpOptions, logger: impl log::Log + 'static, log_level
         a2l: options.a2l,
         elf: options.elf,
         default_event: options.default_event,
+        max_struct_array: options.max_struct_array,
         file_dir,
     })?;
     Ok(run_stdio(session, options.read_only, output).await?)
@@ -606,6 +610,7 @@ mod tests {
             a2l: String::new(),
             elf: String::new(),
             default_event: None,
+            max_struct_array: crate::session::DEFAULT_MAX_STRUCT_ARRAY,
             file_dir: std::env::temp_dir().join("xcpclient-test"),
         })
         .unwrap()

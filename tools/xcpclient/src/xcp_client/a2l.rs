@@ -138,7 +138,9 @@ impl XcpClient {
 
         // Load the A2L file into the registry
         // @@@@ TODO xcp_client does not support arrays, instances and typedefs yet, flatten the registry and mangle the names
+        // Arrays of structs larger than the flatten array limit of the registry stay instances of their typedef
         reg.load_a2l(&a2l_path, true, true, true, true)?;
+        Self::warn_struct_arrays(reg);
         info!(
             " A2L file contains {} instances, {} events and {} calibration segments",
             reg.instance_list.len(),
@@ -157,7 +159,9 @@ impl XcpClient {
 
         // Load the A2L file into the registry
         // @@@@ TODO xcp_client does not support arrays, instances and typedefs yet, flatten the registry and mangle the names
+        // Arrays of structs larger than the flatten array limit of the registry stay instances of their typedef
         reg.load_a2l(&a2l_path, true, true, true, true)?;
+        Self::warn_struct_arrays(reg);
         info!(
             " A2L file contains {} instances, {} events and {} calibration segments",
             reg.instance_list.len(),
@@ -212,14 +216,26 @@ impl XcpClient {
     }
 
     /// Number of measurable objects and of calibration objects in a registry
+    /// Arrays of structs which are not unrolled (see is_struct_array) are not counted, they can not be measured or calibrated
     pub fn count_objects(reg: &xcp_registry::Registry) -> (usize, usize) {
         let measurements = reg.instance_list.into_iter().filter(|i| daq::is_measurable(i)).count();
-        let parameters = reg
-            .instance_list
-            .into_iter()
-            .filter(|i| i.object_type() == xcp_registry::McObjectType::Characteristic)
-            .count();
+        let parameters = reg.instance_list.into_iter().filter(|i| is_characteristic(i)).count();
         (measurements, parameters)
+    }
+
+    /// Warn about the arrays of structs of a flattened registry, which are not unrolled into basic type instances
+    /// because they have more elements than the flatten array limit of the registry (--max-struct-array)
+    pub fn warn_struct_arrays(reg: &xcp_registry::Registry) {
+        for instance in reg.instance_list.into_iter().filter(|i| is_struct_array(i)) {
+            warn!(
+                "{} is an array [{}x{}] of struct {}, larger than {} elements, it is not unrolled and can not be measured or calibrated (--max-struct-array)",
+                instance.get_name(),
+                instance.x_dim(),
+                instance.y_dim(),
+                instance.get_typedef_name().unwrap_or_default(),
+                reg.get_flatten_array_limit().unwrap_or_default()
+            );
+        }
     }
 
     /// The registry, an error if no description of the target is loaded
@@ -228,11 +244,20 @@ impl XcpClient {
     }
 
     /// Names of the calibration objects matching a regular expression, none if no description of the target is loaded
+    /// Arrays of structs which are not unrolled (see is_struct_array) are left out, an invalid regular expression matches nothing
     pub fn find_characteristics(&self, expr: &str) -> Vec<String> {
         let Some(registry) = self.registry.as_ref() else {
             return Vec::new();
         };
-        registry.instance_list.find_instances_regex(expr, xcp_registry::McObjectType::Characteristic, None)
+        let Ok(regex) = regex::Regex::new(expr) else {
+            return Vec::new();
+        };
+        registry
+            .instance_list
+            .into_iter()
+            .filter(|i| is_characteristic(i) && regex.is_match(i.name.as_str()))
+            .map(|i| i.name.to_string())
+            .collect()
     }
 
     /// Names of the measurable instances matching a regular expression: MEASUREMENTs and CHARACTERISTICs with an event, see daq::is_measurable

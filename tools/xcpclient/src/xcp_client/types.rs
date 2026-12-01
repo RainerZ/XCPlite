@@ -394,6 +394,8 @@ pub struct XcpClientMeasurementObject {
     pub odt: u8,
     /// Offset in the DAQ packet, set at measurement start
     pub offset: u16,
+    /// Address of the 32 bit length field of a VLSD object (a BLOB with a measurement <name>.length), measured with a VLSD DAQ list
+    pub vlsd_length: Option<A2lAddr>,
 }
 
 impl XcpClientMeasurementObject {
@@ -408,7 +410,13 @@ impl XcpClientMeasurementObject {
             daq: 0,
             odt: 0,
             offset: 0,
+            vlsd_length: None,
         }
+    }
+    /// Measure as VLSD object, with the address of its length field
+    pub fn with_vlsd_length(mut self, vlsd_length: Option<A2lAddr>) -> XcpClientMeasurementObject {
+        self.vlsd_length = vlsd_length;
+        self
     }
     /// Set the array dimensions x, y
     pub fn with_dim(mut self, dim: [u16; 2]) -> XcpClientMeasurementObject {

@@ -825,6 +825,7 @@ mod tests {
                 event_name: None,
                 entries,
                 odt_sizes: Vec::new(),
+                vlsd: None,
                 size: 0,
             })
             .collect();
@@ -1052,6 +1053,7 @@ mod tests {
                 event_name: None,
                 entries,
                 odt_sizes: Vec::new(),
+                vlsd: None,
                 size: 0,
             })
             .collect();
@@ -1088,6 +1090,7 @@ mod tests {
                 event_name: None,
                 entries,
                 odt_sizes: Vec::new(),
+                vlsd: None,
                 size: 0,
             })
             .collect();
@@ -1183,6 +1186,7 @@ mod tests {
                 entry("SigGen1.value_", 8, A2lTypeEncoding::Float, 8, "Volt"),
             ],
             odt_sizes: Vec::new(),
+            vlsd: None,
             size: 16,
         }];
         writer.start_trace(&daq_lists, 1000);

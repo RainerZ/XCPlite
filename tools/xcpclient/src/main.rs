@@ -163,6 +163,14 @@ struct Args {
     #[arg(long, default_value_t = false, help_heading = "A2L file")]
     embed_aml: bool,
 
+    // --max-struct-array
+    /// Unroll arrays of structs with up to n elements into one variable per element and field, 0 = no limit
+    ///
+    /// xcpclient handles variables of basic type only. An array of structs is unrolled into one variable per element and field
+    /// (`points._3.x`). A larger array of structs stays one variable, which can not be measured or calibrated.
+    #[arg(long, default_value_t = 16, value_name = "N", help_heading = "A2L file")]
+    max_struct_array: usize,
+
     //-------------------------------------------------------------------------
     // ELF file
 
@@ -452,6 +460,7 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
         create_a2l_template,
         fix_a2l,
         embed_aml,
+        max_struct_array,
         elf,
         upload_elf,
         elf_unit_limit_min,
@@ -494,6 +503,7 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
         create_a2l_template,
         fix_a2l,
         embed_aml,
+        max_struct_array,
         elf,
         upload_elf,
         elf_unit_limit_min,
@@ -697,6 +707,7 @@ struct ConfigFile {
     create_a2l_template: Option<bool>,
     fix_a2l: Option<bool>,
     embed_aml: Option<bool>,
+    max_struct_array: Option<usize>,
     upload_elf: Option<bool>,
     elf: Option<String>,
     elf_unit_limit: Option<usize>,
@@ -751,6 +762,7 @@ fn merge_config(matches: &clap::ArgMatches, config: ConfigFile, args: &mut Args)
     apply!(create_a2l_template);
     apply!(fix_a2l);
     apply!(embed_aml);
+    apply!(max_struct_array);
     apply!(upload_elf);
     apply!(elf);
     apply!(elf_unit_limit);
@@ -894,6 +906,7 @@ async fn run_mcp(args: Args, logger: env_logger::Logger, log_level: log::LevelFi
         a2l: args.a2l,
         elf: args.elf,
         default_event: args.default_event,
+        max_struct_array: args.max_struct_array,
         file_dir: if args.mcp_dir.is_empty() { None } else { Some(args.mcp_dir.into()) },
         read_only: args.mcp_read_only,
     };

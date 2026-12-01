@@ -108,6 +108,11 @@
 
 #endif // OPTION_DAQ_CONTEXT_LIST
 
+// Enable VLSD DAQ lists (DAQ_MODE_VLSD, see docs/VLSD.md)
+#ifdef OPTION_DAQ_VLSD
+#define XCP_ENABLE_DAQ_VLSD
+#endif
+
 /*----------------------------------------------------------------------------*/
 // Enable calibration segments
 
@@ -412,6 +417,18 @@ XCPlite multi application absolute addressing: XCP_ADDRESS_MODE_XCPLITE__CXSDD (
 // Overrun indication via PID
 // Not needed for Ethernet, client detects data loss via transport layer counter gaps
 // #define XCP_ENABLE_OVERRUN_INDICATION_PID
+
+// VLSD DAQ lists (docs/VLSD.md)
+// A sample is sent in at most XCP_DAQ_VLSD_MAX_DTO_COUNT DTOs, the ODT number range is limited as for ALLOC_ODT
+// XCP_DAQ_VLSD_MAX_LENGTH is the maximum length of the data: each DTO has a 4 byte header, the first one also the 4 byte timestamp and the 4 byte length
+#ifdef XCP_ENABLE_DAQ_VLSD
+#ifdef XCP_ENABLE_OVERRUN_INDICATION_PID
+#define XCP_DAQ_VLSD_MAX_DTO_COUNT 0x7B
+#else
+#define XCP_DAQ_VLSD_MAX_DTO_COUNT 0xFB
+#endif
+#define XCP_DAQ_VLSD_MAX_LENGTH ((uint32_t)XCP_DAQ_VLSD_MAX_DTO_COUNT * (XCPTL_MAX_DTO_SIZE - 4) - 8)
+#endif
 
 // Timeout waiting for transmit queue to be empty after stopping DAQ
 #define XCP_TRANSMIT_QUEUE_FLUSH_TIMEOUT_MS 250
