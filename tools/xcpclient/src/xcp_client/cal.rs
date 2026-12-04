@@ -13,6 +13,15 @@ use crate::bin_reader::{write_bin_file, write_hex_file};
 
 use super::*;
 
+/// An axis of a curve or a map
+#[derive(Debug, Clone, PartialEq)]
+pub enum XcpAxis {
+    /// A shared axis (COM_AXIS): its points are the values of the calibration parameter (AXIS_PTS) of this name
+    Shared(String),
+    /// A fixed axis (FIX_AXIS): the points 0..n-1 through the conversion of this name, NO_COMPU_METHOD for the points themselves
+    Fixed(String),
+}
+
 /// Description of a calibration parameter
 #[derive(Debug, Clone)]
 pub struct XcpParameterInfo {
@@ -22,14 +31,36 @@ pub struct XcpParameterInfo {
     pub a2l_addr: A2lAddr,
     /// Type of one element
     pub a2l_type: A2lType,
-    /// Array dimensions x, y (MATRIX_DIM), [1, 1] for a scalar
+    /// Array dimensions x, y (MATRIX_DIM, or the number of points of the axes of a curve or a map, or of an axis), [1, 1] for a
+    /// scalar
     pub dim: [u16; 2],
+    /// The parameter is an axis (AXIS_PTS), the points of a shared axis of curves and maps
+    pub axis: bool,
+    /// The x and the y axis of a curve or a map, None for a dimension without an axis
+    pub axes: [Option<XcpAxis>; 2],
     /// Unit, empty if there is none
     pub unit: String,
     /// Limits from the A2L file, physical values, None for a value which is not a basic type
     pub limits: Option<A2lLimits>,
     /// Conversion of a raw value to the physical value
     pub conversion: A2lConversion,
+}
+
+/// The calibration object (CHARACTERISTIC or AXIS_PTS) of this name in the registry
+fn calibration_instance<'a>(registry: &'a xcp_registry::Registry, name: &str) -> Option<&'a xcp_registry::McInstance> {
+    registry
+        .instance_list
+        .get_instance(name, xcp_registry::McObjectType::Unspecified, None)
+        .filter(|instance| is_calibration_type(instance))
+}
+
+/// The axis described by a reference to an AXIS_PTS or the conversion of a fixed axis
+fn axis(axis_ref: Option<xcp_registry::McIdentifier>, axis_conv: Option<xcp_registry::McIdentifier>) -> Option<XcpAxis> {
+    match (axis_ref, axis_conv) {
+        (Some(axis_ref), _) => Some(XcpAxis::Shared(axis_ref.to_string())),
+        (None, Some(axis_conv)) => Some(XcpAxis::Fixed(axis_conv.to_string())),
+        (None, None) => None,
+    }
 }
 
 impl XcpClient {
@@ -42,10 +73,11 @@ impl XcpClient {
         &self.calibration_object_list[handle.0]
     }
 
-    /// Description of a calibration parameter (CHARACTERISTIC) from the registry, without its value, None if there is none
+    /// Description of a calibration parameter (CHARACTERISTIC or AXIS_PTS) from the registry, without its value, None if there is
+    /// none
     pub fn parameter_info(&self, name: &str) -> Option<XcpParameterInfo> {
         let registry = self.registry.as_ref()?;
-        let instance = registry.instance_list.get_instance(name, xcp_registry::McObjectType::Characteristic, None)?;
+        let instance = calibration_instance(registry, name)?;
         let (ext, addr) = instance.get_address().get_a2l_addr(registry);
         let conversion = A2lConversion::from(instance.get_mc_support_data());
         let limits = match (instance.get_min(), instance.get_max()) {
@@ -60,6 +92,8 @@ impl XcpClient {
                 encoding: instance.value_type().into(),
             },
             dim: [instance.x_dim(), instance.y_dim()],
+            axis: instance.is_axis(),
+            axes: [axis(instance.x_axis_ref(), instance.x_axis_conv()), axis(instance.y_axis_ref(), instance.y_axis_conv())],
             unit: conversion.unit().to_string(),
             limits,
             conversion,
@@ -70,7 +104,7 @@ impl XcpClient {
     /// name may be a regular expression matching exactly one characteristic
     pub async fn create_calibration_object(&mut self, name: &str) -> Result<XcpCalibrationObjectHandle, Box<dyn Error>> {
         let registry = self.registry()?;
-        match registry.instance_list.get_instance(name, xcp_registry::McObjectType::Characteristic, None) {
+        match calibration_instance(registry, name) {
             None => Err(Box::new(XcpError::new(ERROR_NOT_FOUND, 0)) as Box<dyn Error>),
             Some(instance) if is_struct_array(instance) => Err(format!(
                 "Characteristic {} is an array of structs which is not unrolled (--max-struct-array), it can not be calibrated",
@@ -882,5 +916,60 @@ mod tests {
         let (result, commands) = load_hex_fixture(&fixture, &[(u32::MAX, 1)]).await;
         result.unwrap();
         assert_eq!(downloaded_hex_data(&commands), expected_hex_data(u32::MAX, &[1]));
+    }
+
+    // Curves and maps with their axes, and the axes themselves, are calibration parameters
+    #[test]
+    fn axes_are_calibration_parameters() {
+        use xcp_registry::{McAddress, McDimType, McInstance, McObjectType, McSupportData, McValueType};
+        let mut reg = xcp_registry::Registry::new();
+        let mut add = |name: &'static str, object_type: McObjectType, dim: (u16, u16), support: McSupportData, addr: u32| {
+            let mut support = support;
+            support.object_type = object_type;
+            reg.instance_list.push(McInstance::new(
+                name,
+                McDimType::new(McValueType::Float32Ieee, dim.0, dim.1),
+                support,
+                McAddress::new_a2l(addr, 0),
+            ));
+        };
+        let support = || McSupportData::new(McObjectType::Characteristic).set_min(Some(0.0)).set_max(Some(100.0));
+        add(
+            "params.curve",
+            McObjectType::Characteristic,
+            (8, 1),
+            support().set_x_axis_ref(Some("params.curve_axis")),
+            0x8001_0000,
+        );
+        add("params.curve_axis", McObjectType::Axis, (8, 1), support(), 0x8001_0020);
+        add(
+            "params.map",
+            McObjectType::Characteristic,
+            (3, 4),
+            support().set_x_axis_conv(Some("NO_COMPU_METHOD")).set_y_axis_ref(Some("params.curve_axis")),
+            0x8001_0040,
+        );
+        add("params.delay_us", McObjectType::Characteristic, (1, 1), support(), 0x8001_0080);
+        let addr: std::net::SocketAddr = "127.0.0.1:5555".parse().unwrap();
+        let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
+        client.set_registry(reg);
+
+        let mut names = client.find_characteristics(".");
+        names.sort();
+        assert_eq!(names, ["params.curve", "params.curve_axis", "params.delay_us", "params.map"]);
+        assert_eq!(client.is_characteristic("params.curve_axis"), Some(true));
+
+        let curve = client.parameter_info("params.curve").unwrap();
+        assert_eq!((curve.dim, curve.axis), ([8, 1], false));
+        assert_eq!(curve.axes, [Some(XcpAxis::Shared("params.curve_axis".to_string())), None]);
+        let axis = client.parameter_info("params.curve_axis").unwrap();
+        assert_eq!((axis.dim, axis.axis, axis.axes.clone()), ([8, 1], true, [None, None]));
+        let map = client.parameter_info("params.map").unwrap();
+        assert_eq!(map.dim, [3, 4]);
+        assert_eq!(
+            map.axes,
+            [Some(XcpAxis::Fixed("NO_COMPU_METHOD".to_string())), Some(XcpAxis::Shared("params.curve_axis".to_string()))]
+        );
+        assert_eq!(client.parameter_info("params.delay_us").unwrap().axes, [None, None]);
     }
 }

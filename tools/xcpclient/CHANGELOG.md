@@ -23,6 +23,7 @@ xcpclient is released together with XCPlite. Each entry names the xcpclient vers
 - The errors of a write of a scalar by element no longer name the element: `'g_param16'`, not `'g_param16'[0]`, as `write_parameter` names it.
 - `Session::read_value` (`XcpClient::upload_value`) reads objects of any size: one `SHORT_UPLOAD` if the value fits into a response, `SET_MTA` and as many `UPLOAD`s as needed otherwise. Before, objects larger than one response (MAX_CTO - 1 bytes) were refused.
 - `A2lType::encode` (raw value to little endian bytes, the inverse of `decode`) and `A2lLimits::contains` (physical limit check with the tolerance of the calibration objects).
+- Axes (`AXIS_PTS`) are calibration parameters: `--list-cal`, `--cal`, `Session::parameter_info`, `read_parameter` and `write_parameter_elements` take them as they take a curve; an axis with an event is measurable too (`--list-mea` marks it `axis`). `XcpParameterInfo` has `axis` (the parameter is an `AXIS_PTS`) and `axes` (`[Option<XcpAxis>; 2]`, x and y of a curve or a map): `XcpAxis::Shared(name)` for a `COM_AXIS`, the name of its `AXIS_PTS`, `XcpAxis::Fixed(conversion)` for a `FIX_AXIS`, points 0..n-1. `XcpAxis` is exported. The A2L reader of `xcp_registry` 0.2.0 loads no `AXIS_PTS` and sizes a `CURVE` or `MAP` only by `MATRIX_DIM`, so XCPlite's curves and maps (sized by `AXIS_DESCR`) and their axes need `xcp_registry` 0.2.1; with 0.2.0 xcpclient builds and works as before.
 
 ## [4.3.0] - XCPlite V2.4.5 (unreleased)
 

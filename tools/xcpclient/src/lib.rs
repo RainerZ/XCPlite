@@ -80,7 +80,7 @@ pub use session::{
 // The types of other modules a Session method takes or returns
 pub use daq_writer::DaqWriter;
 pub use value_writer::ValueStore;
-pub use xcp_client::{A2lConversion, A2lLimits, A2lType, A2lTypeEncoding, A2lValue, TransportProtocol, XcpMeasurementInfo, XcpParameterInfo, XcpTextDecoder};
+pub use xcp_client::{A2lConversion, A2lLimits, A2lType, A2lTypeEncoding, A2lValue, TransportProtocol, XcpAxis, XcpMeasurementInfo, XcpParameterInfo, XcpTextDecoder};
 
 // The registry, its types appear in xcp_client
 pub use xcp_registry;

@@ -250,7 +250,7 @@ pub struct XcpMeasurementInfo {
     pub unit: String,
     /// Name of the event, None if the object has no event or the event is not in the event list
     pub event_name: Option<String>,
-    /// The object is a CHARACTERISTIC with an event
+    /// The object is a CHARACTERISTIC or an AXIS_PTS with an event
     pub characteristic: bool,
 }
 
@@ -260,12 +260,18 @@ pub(crate) fn is_struct_array(instance: &xcp_registry::McInstance) -> bool {
     instance.get_typedef_name().is_some()
 }
 
-/// A registry instance is a calibration object, if it is a CHARACTERISTIC and not an array of structs, see is_struct_array
+/// A registry instance is a calibration object, if it is a CHARACTERISTIC or an AXIS_PTS (the points of a shared axis of curves and
+/// maps), see is_calibration_type, and not an array of structs, see is_struct_array
 pub(crate) fn is_characteristic(instance: &xcp_registry::McInstance) -> bool {
-    instance.object_type() == xcp_registry::McObjectType::Characteristic && !is_struct_array(instance)
+    is_calibration_type(instance) && !is_struct_array(instance)
 }
 
-/// A registry instance is measurable, if it is a MEASUREMENT, or a CHARACTERISTIC with an event
+/// A registry instance is of a calibration object type: a CHARACTERISTIC or an AXIS_PTS
+pub(crate) fn is_calibration_type(instance: &xcp_registry::McInstance) -> bool {
+    matches!(instance.object_type(), xcp_registry::McObjectType::Characteristic | xcp_registry::McObjectType::Axis)
+}
+
+/// A registry instance is measurable, if it is a MEASUREMENT, or a CHARACTERISTIC or AXIS_PTS with an event
 /// and not an array of structs, see is_struct_array
 /// (IF_DATA XCP DAQ_EVENT with a fixed event or a default event list, the A2L reader takes the first event of the list)
 pub(crate) fn is_measurable(instance: &xcp_registry::McInstance) -> bool {
@@ -274,7 +280,7 @@ pub(crate) fn is_measurable(instance: &xcp_registry::McInstance) -> bool {
     }
     match instance.object_type() {
         xcp_registry::McObjectType::Measurement => true,
-        xcp_registry::McObjectType::Characteristic => instance.event_id().is_some(),
+        xcp_registry::McObjectType::Characteristic | xcp_registry::McObjectType::Axis => instance.event_id().is_some(),
         _ => false,
     }
 }
@@ -427,6 +433,8 @@ impl XcpClient {
         }
         if instance.object_type() == xcp_registry::McObjectType::Characteristic {
             s.push_str(" characteristic");
+        } else if instance.object_type() == xcp_registry::McObjectType::Axis {
+            s.push_str(" axis");
         }
         if o.vlsd_length.is_some() {
             s.push_str(" VLSD");
@@ -447,15 +455,15 @@ impl XcpClient {
             dim: [instance.x_dim(), instance.y_dim()],
             unit: o.get_conversion().unit().to_string(),
             event_name: o.get_a2l_addr().event.and_then(|event| self.event_name(event)),
-            characteristic: instance.object_type() == xcp_registry::McObjectType::Characteristic,
+            characteristic: is_calibration_type(instance),
         })
     }
 
-    /// The object is a calibration object (CHARACTERISTIC), None if there is no object with this name
+    /// The object is a calibration object (CHARACTERISTIC or AXIS_PTS), None if there is no object with this name
     pub fn is_characteristic(&self, name: &str) -> Option<bool> {
         let registry = self.registry.as_ref()?;
         let instance = registry.instance_list.get_instance(name, xcp_registry::McObjectType::Unspecified, None)?;
-        Some(instance.object_type() == xcp_registry::McObjectType::Characteristic)
+        Some(is_calibration_type(instance))
     }
 
     /// Upload the current value of a measurement or calibration object from the XCP server (polling, SHORT_UPLOAD)

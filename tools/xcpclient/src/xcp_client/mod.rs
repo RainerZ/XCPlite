@@ -33,10 +33,10 @@ pub use decoder::*;
 mod a2l;
 pub use a2l::provide_aml;
 mod cal;
-pub use cal::XcpParameterInfo;
+pub use cal::{XcpAxis, XcpParameterInfo};
 mod daq;
 pub use daq::XcpMeasurementInfo;
-use daq::{is_characteristic, is_struct_array};
+use daq::{is_calibration_type, is_characteristic, is_struct_array};
 mod protocol;
 mod transport;
 
