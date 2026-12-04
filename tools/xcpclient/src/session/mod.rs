@@ -698,48 +698,35 @@ impl Session {
 
     /// Set elements of a calibration parameter, an array, a curve or a map, to physical values
     /// elements: (index, physical value), the index counts row-major from 0, the element in row y and column x of a map with
-    /// x_dim columns is y * x_dim + x (the A2L record layouts ROW_DIR, as XCPlite writes them)
-    /// Every element is checked before anything is written: its index, its limits and whether its raw value fits into the type,
-    /// as in write_parameter. Nothing is written if one is invalid.
-    /// More than one element is written in one modify group (XCPlite user commands 1 and 2), the target applies them together.
-    /// A target which refuses the modify group gets the elements one after the other, for the rest of the connection
+    /// x_dim columns is y * x_dim + x (the A2L record layouts ROW_DIR, as XCPlite writes them). A scalar has the index 0
+    /// Every element is checked before anything is written, see check_parameter_elements. Nothing is written if one is invalid.
+    /// More than one element is written in one modify group, see write_parameters
     pub async fn write_parameter_elements(&mut self, name: &str, elements: &[(usize, f64)]) -> crate::Result<()> {
-        let info = self
-            .xcp_client
-            .parameter_info(name)
-            .ok_or_else(|| format!("Calibration parameter '{}' not found", name))?;
+        self.write_parameters(&[(name, elements)]).await
+    }
+
+    /// Check elements of a calibration parameter for write_parameter_elements, without writing them and without a connection:
+    /// the parameter exists, every index is inside it, every value is within the limits of the A2L file and its raw value fits
+    /// into the type of the parameter
+    pub fn check_parameter_elements(&self, name: &str, elements: &[(usize, f64)]) -> crate::Result<()> {
+        self.element_writes(name, elements).map(|_| ())
+    }
+
+    /// Set elements of several calibration parameters to physical values, see write_parameter_elements
+    /// Every element of every parameter is checked first, nothing is written if one is invalid. More than one element is written
+    /// in one modify group (XCPlite user commands 1 and 2): the target applies them together. A target which refuses the modify
+    /// group gets the elements one after the other, for the rest of the connection
+    pub async fn write_parameters(&mut self, parameters: &[(&str, &[(usize, f64)])]) -> crate::Result<()> {
         if !self.xcp_client.is_connected() {
             return Err(crate::Error::NotConnected);
         }
-        let Some(limits) = info.limits else {
-            return Err(format!("'{}' is not a basic type value, it can not be written", name).into());
-        };
-        let count = info.dim[0] as usize * info.dim[1] as usize;
-
-        // Address and bytes of every element, nothing is written before all are valid
-        let mut writes: Vec<(u32, Vec<u8>)> = Vec::with_capacity(elements.len());
-        for &(index, value) in elements {
-            if index >= count {
-                return Err(format!("Failed to set '{}'[{}]: {} has {} elements", name, index, name, count).into());
-            }
-            if !value.is_finite() || !limits.contains(value) {
-                return Err(format!(
-                    "Failed to set value for '{}'[{}]: {} is outside the limits {} .. {}",
-                    name, index, value, limits.lower, limits.upper
-                )
-                .into());
-            }
-            let raw = info
-                .conversion
-                .to_raw(value, info.a2l_type)
-                .map_err(|e| format!("Failed to set value for '{}'[{}] to {}: {}", name, index, value, e))?;
-            let bytes = info
-                .a2l_type
-                .encode(&raw)
-                .ok_or_else(|| format!("Failed to set value for '{}'[{}]: values of type {} can not be written", name, index, info.a2l_type))?;
-            writes.push((info.a2l_addr.addr.wrapping_add((index * info.a2l_type.size) as u32), bytes));
+        // Address extension, address and bytes of every element, nothing is written before all are valid
+        let mut writes: Vec<(&str, u8, u32, Vec<u8>)> = Vec::new();
+        for &(name, elements) in parameters {
+            let (ext, elements) = self.element_writes(name, elements)?;
+            writes.extend(elements.into_iter().map(|(addr, bytes)| (name, ext, addr, bytes)));
         }
-        info!("Setting {} element(s) of calibration variable '{}'", writes.len(), name);
+        info!("Setting {} element(s) of {} calibration variable(s)", writes.len(), parameters.len());
 
         // A modify group around more than one element
         let mut grouped = false;
@@ -753,21 +740,55 @@ impl Session {
             }
         }
         let mut result = Ok(());
-        for (addr, bytes) in &writes {
-            result = self.xcp_client.short_download(*addr, info.a2l_addr.ext, bytes).await;
-            if result.is_err() {
+        for (name, ext, addr, bytes) in &writes {
+            if let Err(e) = self.xcp_client.short_download(*addr, *ext, bytes).await {
+                result = Err(format!("Failed to set value for '{}': {}", name, e));
                 break;
             }
         }
         // The group is ended also after a failed write: what was written is applied, as without a group
         if grouped {
-            let end = self.xcp_client.modify_end().await;
-            if result.is_ok() {
-                result = end;
+            if let Err(e) = self.xcp_client.modify_end().await {
+                if result.is_ok() {
+                    result = Err(format!("Failed to end the modify group: {}", e));
+                }
             }
         }
-        result.map_err(|e| format!("Failed to set value for '{}': {}", name, e))?;
+        result?;
         Ok(())
+    }
+
+    // The address extension, and the address and bytes of each element of a write, every element checked
+    fn element_writes(&self, name: &str, elements: &[(usize, f64)]) -> crate::Result<(u8, Vec<(u32, Vec<u8>)>)> {
+        let info = self
+            .xcp_client
+            .parameter_info(name)
+            .ok_or_else(|| format!("Calibration parameter '{}' not found", name))?;
+        let Some(limits) = info.limits else {
+            return Err(format!("'{}' is not a basic type value, it can not be written", name).into());
+        };
+        let count = info.dim[0].max(1) as usize * info.dim[1].max(1) as usize;
+        let mut writes = Vec::with_capacity(elements.len());
+        for &(index, value) in elements {
+            if index >= count {
+                return Err(format!("Failed to set '{}'[{}]: {} has {} elements", name, index, name, count).into());
+            }
+            // The element of a scalar is the scalar: its messages read as write_parameter's do
+            let element = if count == 1 { format!("'{}'", name) } else { format!("'{}'[{}]", name, index) };
+            if !value.is_finite() || !limits.contains(value) {
+                return Err(format!("Failed to set value for {}: {} is outside the limits {} .. {}", element, value, limits.lower, limits.upper).into());
+            }
+            let raw = info
+                .conversion
+                .to_raw(value, info.a2l_type)
+                .map_err(|e| format!("Failed to set value for {} to {}: {}", element, value, e))?;
+            let bytes = info
+                .a2l_type
+                .encode(&raw)
+                .ok_or_else(|| format!("Failed to set value for {}: values of type {} can not be written", element, info.a2l_type))?;
+            writes.push((info.a2l_addr.addr.wrapping_add((index * info.a2l_type.size) as u32), bytes));
+        }
+        Ok((info.a2l_addr.ext, writes))
     }
 
     // Path of the file for calibration segment data, built from the ECU name if no file name is given
