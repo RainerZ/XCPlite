@@ -22,7 +22,7 @@ use figment::{
     providers::{Format, Toml},
 };
 
-use xcpclient::{A2lOptions, A2lTypeEncoding, DefaultEvent, MeasurementOptions, ParameterValue, Session, TransportProtocol, XcpTextDecoder, parse_dest_addr};
+use xcpclient::{A2lOptions, A2lTypeEncoding, DefaultEvent, MeasurementOptions, Session, TransportProtocol, XcpTextDecoder, parse_dest_addr};
 
 mod xcp_test_executor;
 use xcp_test_executor::test_executor;
@@ -542,27 +542,16 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
         if !cal_objects.is_empty() {
             for name in &cal_objects {
                 let p = session.read_parameter(name).await?;
-                match p.encoding {
-                    A2lTypeEncoding::Signed => {
-                        print!(" {} {}:{:08X}", p.name, p.addr.ext, p.addr.addr);
-                        if let Some(ParameterValue::Signed(v)) = p.value {
-                            print!(" ={}", v);
-                        }
-                    }
-                    A2lTypeEncoding::Unsigned => {
-                        print!(" {} {}:{:08X} ", p.name, p.addr.ext, p.addr.addr);
-                        if let Some(ParameterValue::Unsigned(v)) = p.value {
-                            print!(" = {}", v);
-                        }
-                    }
-                    A2lTypeEncoding::Float => {
-                        print!(" {} {}:{:08X}", p.name, p.addr.ext, p.addr.addr);
-                        if let Some(ParameterValue::Float(v)) = p.value {
-                            print!(" = {}", v);
-                        }
-                    }
-                    A2lTypeEncoding::Blob => {
-                        print!(" {} = [...]", name);
+                if matches!(p.encoding, A2lTypeEncoding::Blob) {
+                    println!(" {} = [...]", name);
+                    continue;
+                }
+                // The physical value, a float for a parameter with a linear conversion
+                print!(" {} {}:{:08X}", p.name, p.addr.ext, p.addr.addr);
+                if let Some(value) = p.value {
+                    print!(" = {}", value);
+                    if !p.unit.is_empty() {
+                        print!(" {}", p.unit);
                     }
                 }
                 println!();

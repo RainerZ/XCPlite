@@ -32,6 +32,7 @@ use crate::mdf_writer::MdfWriter;
 use crate::perfetto_writer::{self, PerfettoWriter, TraceAuto};
 use crate::value_writer::ValueStore;
 use crate::xcp_client::*;
+use crate::xcp_client::xcp::{ERROR_LIMIT, XcpError};
 
 mod default_event;
 pub use default_event::DefaultEvent;
@@ -219,9 +220,12 @@ pub struct ParameterInfo {
     pub encoding: A2lTypeEncoding,
     /// Size in bytes
     pub size: usize,
-    /// Limits from the A2L file, a written value is checked against them
+    /// Limits from the A2L file, physical values, a written value is checked against them
     pub limits: A2lLimits,
-    /// None if not connected or if the parameter is not a basic type value (blob)
+    /// Unit, empty if there is none
+    pub unit: String,
+    /// Physical value, None if not connected or if the parameter is not a basic type value (blob)
+    /// Float for a parameter with a linear conversion, the raw value of an enum, the value itself otherwise
     pub value: Option<ParameterValue>,
 }
 
@@ -587,7 +591,7 @@ impl Session {
     pub async fn read_parameter(&mut self, name: &str) -> crate::Result<ParameterInfo> {
         let h: XcpCalibrationObjectHandle = self.xcp_client.create_calibration_object(name).await?;
         let connected = self.xcp_client.is_connected();
-        let (name, addr, encoding, size, limits) = {
+        let (name, addr, encoding, size, limits, conversion) = {
             let o = self.xcp_client.get_calibration_object(h);
             (
                 o.get_name().to_string(),
@@ -595,9 +599,10 @@ impl Session {
                 o.get_a2l_type().encoding,
                 o.get_a2l_type().size,
                 o.get_a2l_limits(),
+                o.get_conversion().clone(),
             )
         };
-        let value = if connected {
+        let raw = if connected {
             match encoding {
                 A2lTypeEncoding::Signed => Some(ParameterValue::Signed(self.xcp_client.get_value_i64(h))),
                 A2lTypeEncoding::Unsigned => Some(ParameterValue::Unsigned(self.xcp_client.get_value_u64(h))),
@@ -607,12 +612,18 @@ impl Session {
         } else {
             None
         };
+        // The physical value of a linear conversion is a float, an enum and a value without conversion stay as they are
+        let value = match raw {
+            Some(raw) if conversion.is_linear() => conversion.to_physical_f64(A2lValue::Float(raw.as_f64())).map(ParameterValue::Float),
+            raw => raw,
+        };
         Ok(ParameterInfo {
             name,
             addr,
             encoding,
             size,
             limits,
+            unit: conversion.unit().to_string(),
             value,
         })
     }
@@ -628,9 +639,18 @@ impl Session {
         Ok(self.xcp_client.upload_value(name).await?)
     }
 
-    /// Set a calibration parameter to a value
-    /// value is a number of any type or a ParameterValue. An integer is written exactly to an integer parameter of the same
-    /// signedness, everything else is converted as a floating point number. A value outside the limits of the A2L file is an error
+    /// Description of a calibration parameter from the A2L file: type, dimensions, unit, limits and conversion, without its
+    /// value. Needs no connection. None if there is no parameter with this name
+    pub fn parameter_info(&self, name: &str) -> Option<XcpParameterInfo> {
+        self.xcp_client.parameter_info(name)
+    }
+
+    /// Set a calibration parameter to a physical value
+    /// value is a number of any type or a ParameterValue. The physical value is checked against the limits of the A2L file
+    /// and converted to the raw value with the inverse of the linear conversion of the parameter, if it has one. An integer is
+    /// written exactly to an integer parameter of the same signedness without conversion, a floating point number is rounded
+    /// to the nearest integer for an integer parameter. A value outside the limits, or whose raw value does not fit into the
+    /// type of the parameter, is an error
     pub async fn write_parameter(&mut self, name: &str, value: impl Into<ParameterValue>) -> crate::Result<()> {
         let value = value.into();
         info!("Setting calibration variable '{}' to {}", name, value);
@@ -642,14 +662,31 @@ impl Session {
             .await
             .map_err(|e| format!("Failed to create calibration object for '{}': {}", name, e))?;
 
-        // Set the value
-        let encoding = self.xcp_client.get_calibration_object(handle).get_a2l_type().encoding;
-        let result = match (value, encoding) {
-            (ParameterValue::Unsigned(value), A2lTypeEncoding::Unsigned) => self.xcp_client.set_value_u64(handle, value).await,
-            (ParameterValue::Signed(value), A2lTypeEncoding::Signed) => self.xcp_client.set_value_i64(handle, value).await,
-            _ => self.xcp_client.set_value_f64(handle, value.as_f64()).await,
+        // The raw value, the limits are checked by the setter on its physical value
+        let (a2l_type, conversion, limits) = {
+            let o = self.xcp_client.get_calibration_object(handle);
+            (o.get_a2l_type(), o.get_conversion().clone(), o.get_a2l_limits())
         };
-        result.map_err(|e| format!("Failed to set value for '{}': {}", name, e))?;
+        let raw = match (value, a2l_type.encoding) {
+            (ParameterValue::Unsigned(value), A2lTypeEncoding::Unsigned) if !conversion.is_linear() => A2lValue::Unsigned(value),
+            (ParameterValue::Signed(value), A2lTypeEncoding::Signed) if !conversion.is_linear() => A2lValue::Signed(value),
+            _ => conversion
+                .to_raw(value.as_f64(), a2l_type)
+                .map_err(|e| format!("Failed to set value for '{}' to {}: {}", name, value, e))?,
+        };
+        let result = match raw {
+            A2lValue::Unsigned(raw) => self.xcp_client.set_value_u64(handle, raw).await,
+            A2lValue::Signed(raw) => self.xcp_client.set_value_i64(handle, raw).await,
+            A2lValue::Float(raw) => self.xcp_client.set_value_f64(handle, raw).await,
+            A2lValue::Label(_) => unreachable!("to_raw returns numbers"),
+        };
+        result.map_err(|e| match e.downcast_ref::<XcpError>() {
+            Some(x) if x.get_error_code() == ERROR_LIMIT => format!(
+                "Failed to set value for '{}': {} is outside the limits {} .. {}",
+                name, value, limits.lower, limits.upper
+            ),
+            _ => format!("Failed to set value for '{}': {}", name, e),
+        })?;
 
         info!("Successfully set '{}' = {}", name, value);
         Ok(())

@@ -1112,6 +1112,7 @@ mod tests {
             encoding: A2lTypeEncoding::Unsigned,
             size: 2,
             limits: A2lLimits { lower: 0.0, upper: 65535.0 },
+            unit: String::new(),
             value: Some(ParameterValue::Unsigned(1024)),
         };
         assert_eq!(parameter_line(&p), "params.counter_max  u16 = 1024  limits 0..65535");

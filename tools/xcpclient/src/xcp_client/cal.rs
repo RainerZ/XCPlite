@@ -13,6 +13,25 @@ use crate::bin_reader::{write_bin_file, write_hex_file};
 
 use super::*;
 
+/// Description of a calibration parameter
+#[derive(Debug, Clone)]
+pub struct XcpParameterInfo {
+    /// Name in the A2L file
+    pub name: String,
+    /// Address
+    pub a2l_addr: A2lAddr,
+    /// Type of one element
+    pub a2l_type: A2lType,
+    /// Array dimensions x, y (MATRIX_DIM), [1, 1] for a scalar
+    pub dim: [u16; 2],
+    /// Unit, empty if there is none
+    pub unit: String,
+    /// Limits from the A2L file, physical values, None for a value which is not a basic type
+    pub limits: Option<A2lLimits>,
+    /// Conversion of a raw value to the physical value
+    pub conversion: A2lConversion,
+}
+
 impl XcpClient {
     //------------------------------------------------------------------------
     // XcpCalibrationObject, XcpCalibrationObjectHandle (index pointer to XcpCalibrationObject),
@@ -21,6 +40,30 @@ impl XcpClient {
     /// The calibration object of a handle
     pub fn get_calibration_object(&self, handle: XcpCalibrationObjectHandle) -> &XcpClientCalibrationObject {
         &self.calibration_object_list[handle.0]
+    }
+
+    /// Description of a calibration parameter (CHARACTERISTIC) from the registry, without its value, None if there is none
+    pub fn parameter_info(&self, name: &str) -> Option<XcpParameterInfo> {
+        let registry = self.registry.as_ref()?;
+        let instance = registry.instance_list.get_instance(name, xcp_registry::McObjectType::Characteristic, None)?;
+        let (ext, addr) = instance.get_address().get_a2l_addr(registry);
+        let conversion = A2lConversion::from(instance.get_mc_support_data());
+        let limits = match (instance.get_min(), instance.get_max()) {
+            (Some(lower), Some(upper)) if !is_struct_array(instance) => Some(A2lLimits { lower, upper }),
+            _ => None,
+        };
+        Some(XcpParameterInfo {
+            name: instance.get_name().to_string(),
+            a2l_addr: A2lAddr { ext, addr, event: None },
+            a2l_type: A2lType {
+                size: instance.value_size(),
+                encoding: instance.value_type().into(),
+            },
+            dim: [instance.x_dim(), instance.y_dim()],
+            unit: conversion.unit().to_string(),
+            limits,
+            conversion,
+        })
     }
 
     /// Create a calibration object by name from the registry and upload its current value from the XCP server
@@ -46,7 +89,8 @@ impl XcpClient {
                     return Err(format!("Characteristic {} is not a basic type value", name).into());
                 };
                 let a2l_limits: A2lLimits = A2lLimits { lower, upper };
-                let mut o = XcpClientCalibrationObject::new(instance.get_name(), a2l_addr, a2l_type, a2l_limits);
+                let conversion = A2lConversion::from(instance.get_mc_support_data());
+                let mut o = XcpClientCalibrationObject::new(instance.get_name(), a2l_addr, a2l_type, a2l_limits, conversion);
                 let size = o.get_type.size;
                 if size >= 256 {
                     return Err(format!("Characteristic {} has {} bytes, values of more than 255 bytes are not supported", name, size).into());
@@ -67,34 +111,43 @@ impl XcpClient {
         }
     }
 
-    /// Write an unsigned integer value, checked against the limits from the A2L file
+    /// Write a raw unsigned integer value, its physical value is checked against the limits from the A2L file
     pub async fn set_value_u64(&mut self, handle: XcpCalibrationObjectHandle, value: u64) -> Result<(), Box<dyn Error>> {
         let obj = &self.calibration_object_list[handle.0];
-        if (value as f64) > obj.a2l_limits.upper || (value as f64) < obj.a2l_limits.lower {
+        if !obj.is_within_limits(A2lValue::Unsigned(value)) {
             return Err(Box::new(XcpError::new(ERROR_LIMIT, 0)) as Box<dyn Error>);
         }
         let size: usize = obj.get_type.size;
+        // The value must fit into the type, the bytes above its size would be cut off
+        if obj.get_type.size < 8 && A2lConversion::default().to_raw(value as f64, obj.get_type).is_err() {
+            return Err(Box::new(XcpError::new(ERROR_LIMIT, 0)) as Box<dyn Error>);
+        }
         let slice = &value.to_le_bytes()[0..size];
         self.short_download(obj.a2l_addr.addr, obj.a2l_addr.ext, slice).await?;
         self.calibration_object_list[handle.0].set_value(slice);
         Ok(())
     }
-    /// Write a signed integer value, checked against the limits from the A2L file
+    /// Write a raw signed integer value, its physical value is checked against the limits from the A2L file
     pub async fn set_value_i64(&mut self, handle: XcpCalibrationObjectHandle, value: i64) -> Result<(), Box<dyn Error>> {
         let obj = &self.calibration_object_list[handle.0];
-        if (value as f64) > obj.a2l_limits.upper || (value as f64) < obj.a2l_limits.lower {
+        if !obj.is_within_limits(A2lValue::Signed(value)) {
             return Err(Box::new(XcpError::new(ERROR_LIMIT, 0)) as Box<dyn Error>);
         }
         let size: usize = obj.get_type.size;
+        // The value must fit into the type, the bytes above its size would be cut off
+        if obj.get_type.size < 8 && A2lConversion::default().to_raw(value as f64, obj.get_type).is_err() {
+            return Err(Box::new(XcpError::new(ERROR_LIMIT, 0)) as Box<dyn Error>);
+        }
         let slice = &value.to_le_bytes()[0..size];
         self.short_download(obj.a2l_addr.addr, obj.a2l_addr.ext, slice).await?;
         self.calibration_object_list[handle.0].set_value(slice);
         Ok(())
     }
-    /// Write a floating point value, checked against the limits from the A2L file
+    /// Write a raw floating point value, its physical value is checked against the limits from the A2L file
+    /// A value for an integer type is truncated
     pub async fn set_value_f64(&mut self, handle: XcpCalibrationObjectHandle, value: f64) -> Result<(), Box<dyn Error>> {
         let obj = &self.calibration_object_list[handle.0];
-        if value > obj.a2l_limits.upper || value < obj.a2l_limits.lower {
+        if !obj.is_within_limits(A2lValue::Float(value)) {
             return Err(Box::new(XcpError::new(ERROR_LIMIT, 0)) as Box<dyn Error>);
         }
         let value_size: usize = obj.get_type.size;
@@ -170,8 +223,10 @@ impl XcpClient {
                 f64::from_bits(v)
             }
             4 => {
-                // Convert to f32
-                f32::from_bits(v as u32) as f64
+                // Convert to f32, the shortest decimal representation of the f32 is kept ("0.301", not "0.3009999990463257"), as
+                // A2lType::decode does
+                let v = f32::from_bits(v as u32);
+                v.to_string().parse().unwrap_or(v as f64)
             }
             _ => {
                 error!("get_value_f64: size = {}", obj.get_type.size);

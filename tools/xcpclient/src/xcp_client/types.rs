@@ -233,6 +233,63 @@ impl A2lConversion {
         self.enum_labels.as_deref()
     }
 
+    /// True for a linear conversion, a factor other than 1 or an offset other than 0
+    pub fn is_linear(&self) -> bool {
+        self.factor.is_some() || self.offset.is_some()
+    }
+
+    /// The raw value of a physical value, the inverse of a linear conversion, the value itself otherwise (an enum is written
+    /// by its number)
+    /// A raw value for an integer type is rounded to the nearest integer and must fit into the type
+    pub fn to_raw(&self, physical: f64, a2l_type: A2lType) -> Result<A2lValue, String> {
+        if !physical.is_finite() {
+            return Err(format!("{} is not a finite number", physical));
+        }
+        let raw = if self.is_linear() {
+            let factor = self.factor.unwrap_or(1.0);
+            if factor == 0.0 {
+                return Err("the conversion has the factor 0, a physical value can not be converted to a raw value".to_string());
+            }
+            (physical - self.offset.unwrap_or(0.0)) / factor
+        } else {
+            physical
+        };
+        let out_of_range = || format!("the raw value {} does not fit into a {}", raw, a2l_type);
+        match (a2l_type.encoding, a2l_type.size) {
+            (A2lTypeEncoding::Float, 4) if raw.abs() > f32::MAX as f64 => Err(out_of_range()),
+            (A2lTypeEncoding::Float, 4 | 8) => Ok(A2lValue::Float(raw)),
+            (A2lTypeEncoding::Unsigned, size @ 1..=8) => {
+                let rounded = raw.round();
+                let max = if size == 8 { u64::MAX as f64 } else { ((1u64 << (8 * size)) - 1) as f64 };
+                if rounded < 0.0 || rounded > max {
+                    return Err(out_of_range());
+                }
+                Ok(A2lValue::Unsigned(rounded as u64))
+            }
+            (A2lTypeEncoding::Signed, size @ 1..=8) => {
+                let rounded = raw.round();
+                let (min, max) = if size == 8 {
+                    (i64::MIN as f64, i64::MAX as f64)
+                } else {
+                    (-((1i64 << (8 * size - 1)) as f64), ((1i64 << (8 * size - 1)) - 1) as f64)
+                };
+                if rounded < min || rounded > max {
+                    return Err(out_of_range());
+                }
+                Ok(A2lValue::Signed(rounded as i64))
+            }
+            _ => Err(format!("values of type {} can not be written", a2l_type)),
+        }
+    }
+
+    /// The physical value of a raw value as a number, the raw value itself for an enum
+    pub fn to_physical_f64(&self, raw: A2lValue) -> Option<f64> {
+        if self.is_enum() {
+            return raw.as_f64();
+        }
+        self.convert(raw).as_f64()
+    }
+
     /// Convert a raw value to the physical value
     pub fn convert(&self, raw: A2lValue) -> A2lValue {
         if let Some(enum_labels) = &self.enum_labels {
@@ -255,7 +312,7 @@ impl A2lConversion {
     }
 }
 
-/// Limits of a calibration object from the A2L file
+/// Limits of a calibration object from the A2L file, physical values
 #[derive(Debug, Clone, Copy)]
 pub struct A2lLimits {
     /// Lower limit
@@ -293,17 +350,20 @@ pub struct XcpClientCalibrationObject {
     pub(super) a2l_addr: A2lAddr,
     pub(super) get_type: A2lType,
     pub(super) a2l_limits: A2lLimits,
+    pub(super) conversion: A2lConversion,
     pub(super) value: Vec<u8>,
 }
 
 impl XcpClientCalibrationObject {
     /// Create a calibration object without a value
-    pub fn new(name: &str, a2l_addr: A2lAddr, get_type: A2lType, a2l_limits: A2lLimits) -> XcpClientCalibrationObject {
+    /// The limits are physical values, conversion converts the raw value to the physical value
+    pub fn new(name: &str, a2l_addr: A2lAddr, get_type: A2lType, a2l_limits: A2lLimits, conversion: A2lConversion) -> XcpClientCalibrationObject {
         XcpClientCalibrationObject {
             name: name.to_string(),
             a2l_addr,
             get_type,
             a2l_limits,
+            conversion,
             value: Vec::new(),
         }
     }
@@ -323,6 +383,20 @@ impl XcpClientCalibrationObject {
     /// Limits from the A2L file
     pub fn get_a2l_limits(&self) -> A2lLimits {
         self.a2l_limits
+    }
+    /// Conversion of the raw value to the physical value
+    pub fn get_conversion(&self) -> &A2lConversion {
+        &self.conversion
+    }
+    /// A raw value is within the limits of the A2L file, which are physical values
+    /// With a tolerance of 1e-9 of the limit: the raw value of a limit converted back is not always exactly the limit
+    /// (-20 with factor 0.1 and offset -40 is raw 200, which is -19.999999999999996)
+    pub fn is_within_limits(&self, raw: A2lValue) -> bool {
+        let tolerance = |limit: f64| 1e-9 * limit.abs().max(1.0);
+        match self.conversion.to_physical_f64(raw) {
+            Some(physical) => physical >= self.a2l_limits.lower - tolerance(self.a2l_limits.lower) && physical <= self.a2l_limits.upper + tolerance(self.a2l_limits.upper),
+            None => false,
+        }
     }
     /// Set the cached value, little endian bytes
     pub fn set_value(&mut self, bytes: &[u8]) {
@@ -451,6 +525,57 @@ mod tests {
 
     fn a2l_type(size: usize, encoding: A2lTypeEncoding) -> A2lType {
         A2lType { size, encoding }
+    }
+
+    #[test]
+    fn to_raw_without_conversion_rounds_and_checks_the_type_range() {
+        let none = A2lConversion::default();
+        assert_eq!(none.to_raw(3.6, a2l_type(2, A2lTypeEncoding::Unsigned)), Ok(A2lValue::Unsigned(4)));
+        assert_eq!(none.to_raw(65535.0, a2l_type(2, A2lTypeEncoding::Unsigned)), Ok(A2lValue::Unsigned(65535)));
+        assert!(none.to_raw(65536.0, a2l_type(2, A2lTypeEncoding::Unsigned)).is_err());
+        assert!(none.to_raw(-1.0, a2l_type(1, A2lTypeEncoding::Unsigned)).is_err());
+        assert_eq!(none.to_raw(-128.0, a2l_type(1, A2lTypeEncoding::Signed)), Ok(A2lValue::Signed(-128)));
+        assert!(none.to_raw(128.0, a2l_type(1, A2lTypeEncoding::Signed)).is_err());
+        assert_eq!(none.to_raw(0.25, a2l_type(4, A2lTypeEncoding::Float)), Ok(A2lValue::Float(0.25)));
+        assert!(none.to_raw(1e39, a2l_type(4, A2lTypeEncoding::Float)).is_err());
+        assert!(none.to_raw(f64::NAN, a2l_type(8, A2lTypeEncoding::Float)).is_err());
+        assert!(none.to_raw(1.0, a2l_type(8, A2lTypeEncoding::Blob)).is_err());
+    }
+
+    #[test]
+    fn to_raw_inverts_a_linear_conversion() {
+        // physical = raw * 0.1 - 40, a temperature in a byte
+        let linear = A2lConversion::new(Some(0.1), Some(-40.0), "degC");
+        assert!(linear.is_linear());
+        assert_eq!(linear.to_raw(-40.0, a2l_type(1, A2lTypeEncoding::Unsigned)), Ok(A2lValue::Unsigned(0)));
+        assert_eq!(linear.to_raw(-15.04, a2l_type(1, A2lTypeEncoding::Unsigned)), Ok(A2lValue::Unsigned(250)));
+        assert!(linear.to_raw(-14.0, a2l_type(1, A2lTypeEncoding::Unsigned)).is_err(), "raw 260 does not fit into a byte");
+        assert_eq!(linear.to_physical_f64(A2lValue::Unsigned(250)), Some(-15.0));
+        assert!(A2lConversion::new(Some(0.0), None, "").to_raw(1.0, a2l_type(4, A2lTypeEncoding::Float)).is_err());
+    }
+
+    #[test]
+    fn to_raw_of_an_enum_is_its_number() {
+        let enumeration = A2lConversion::new(None, None, "0 \"OFF\" 1 \"ON\"");
+        assert!(enumeration.is_enum() && !enumeration.is_linear());
+        assert_eq!(enumeration.to_raw(1.0, a2l_type(1, A2lTypeEncoding::Unsigned)), Ok(A2lValue::Unsigned(1)));
+        assert_eq!(enumeration.to_physical_f64(A2lValue::Unsigned(1)), Some(1.0));
+    }
+
+    #[test]
+    fn limits_of_a_calibration_object_are_physical() {
+        let addr = A2lAddr { ext: 0, addr: 0, event: None };
+        let o = XcpClientCalibrationObject::new(
+            "t",
+            addr,
+            a2l_type(1, A2lTypeEncoding::Unsigned),
+            A2lLimits { lower: -40.0, upper: -20.0 },
+            A2lConversion::new(Some(0.1), Some(-40.0), "degC"),
+        );
+        assert!(o.is_within_limits(A2lValue::Unsigned(0)), "raw 0 is -40 degC, the lower limit");
+        assert!(o.is_within_limits(A2lValue::Unsigned(200)), "raw 200 is -20 degC, the upper limit, not -19.999999999999996");
+        assert!(!o.is_within_limits(A2lValue::Unsigned(201)), "raw 201 is -19.9 degC");
+        assert!(!o.is_within_limits(A2lValue::Unsigned(255)), "raw 255 is -14.5 degC");
     }
 
     #[test]
