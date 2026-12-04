@@ -471,14 +471,21 @@ impl XcpClient {
         }
         let o = self.measurement_object_from_instance(name, instance);
         let size = o.size();
-        let max_size = (self.max_cto_size as usize).saturating_sub(1).min(255);
-        if size == 0 || size > max_size {
-            return Err(format!("{} has {} bytes, only values of 1 to {} bytes can be uploaded", name, size, max_size).into());
+        if size == 0 {
+            return Err(format!("{} has no bytes to upload", name).into());
         }
         let a2l_addr = o.get_a2l_addr();
         let a2l_type = o.get_a2l_type();
-        let resp = self.short_upload(a2l_addr.addr, a2l_addr.ext, size as u8).await?;
-        let values: Option<Vec<A2lValue>> = resp[1..=size]
+        // One SHORT_UPLOAD if the value fits into a response, SET_MTA and as many UPLOADs as needed otherwise
+        let max_short = (self.max_cto_size as usize).saturating_sub(1).min(255);
+        let data = if size <= max_short {
+            let resp = self.short_upload(a2l_addr.addr, a2l_addr.ext, size as u8).await?;
+            resp[1..=size].to_vec()
+        } else {
+            self.set_mta(a2l_addr.ext, a2l_addr.addr).await?;
+            self.upload_memory_block(size as u32).await?
+        };
+        let values: Option<Vec<A2lValue>> = data
             .chunks_exact(a2l_type.size.max(1))
             .map(|bytes| a2l_type.decode(bytes).map(|raw| o.get_conversion().convert(raw)))
             .collect();

@@ -410,6 +410,8 @@ pub struct Session {
     a2l_info: Option<A2lInfo>,
     // Result of the EPK check of load_a2l_with
     epk_check: EpkCheck,
+    // The target refused a modify group (XCPlite user command), elements are written one after the other until the next connect
+    modify_groups_refused: bool,
 }
 
 impl Session {
@@ -430,6 +432,7 @@ impl Session {
             connected_at: None,
             a2l_info: None,
             epk_check: EpkCheck::NotChecked,
+            modify_groups_refused: false,
         }
     }
 
@@ -514,6 +517,7 @@ impl Session {
             }
         }
         self.connected_at = Some(std::time::Instant::now());
+        self.modify_groups_refused = false;
         self.xcp_client.log_connect_info();
         // Address granularity != 1 and motorola format not supported
         if (self.xcp_client.comm_mode_basic() & 0x07) != 0 {
@@ -689,6 +693,80 @@ impl Session {
         })?;
 
         info!("Successfully set '{}' = {}", name, value);
+        Ok(())
+    }
+
+    /// Set elements of a calibration parameter, an array, a curve or a map, to physical values
+    /// elements: (index, physical value), the index counts row-major from 0, the element in row y and column x of a map with
+    /// x_dim columns is y * x_dim + x (the A2L record layouts ROW_DIR, as XCPlite writes them)
+    /// Every element is checked before anything is written: its index, its limits and whether its raw value fits into the type,
+    /// as in write_parameter. Nothing is written if one is invalid.
+    /// More than one element is written in one modify group (XCPlite user commands 1 and 2), the target applies them together.
+    /// A target which refuses the modify group gets the elements one after the other, for the rest of the connection
+    pub async fn write_parameter_elements(&mut self, name: &str, elements: &[(usize, f64)]) -> crate::Result<()> {
+        let info = self
+            .xcp_client
+            .parameter_info(name)
+            .ok_or_else(|| format!("Calibration parameter '{}' not found", name))?;
+        if !self.xcp_client.is_connected() {
+            return Err(crate::Error::NotConnected);
+        }
+        let Some(limits) = info.limits else {
+            return Err(format!("'{}' is not a basic type value, it can not be written", name).into());
+        };
+        let count = info.dim[0] as usize * info.dim[1] as usize;
+
+        // Address and bytes of every element, nothing is written before all are valid
+        let mut writes: Vec<(u32, Vec<u8>)> = Vec::with_capacity(elements.len());
+        for &(index, value) in elements {
+            if index >= count {
+                return Err(format!("Failed to set '{}'[{}]: {} has {} elements", name, index, name, count).into());
+            }
+            if !value.is_finite() || !limits.contains(value) {
+                return Err(format!(
+                    "Failed to set value for '{}'[{}]: {} is outside the limits {} .. {}",
+                    name, index, value, limits.lower, limits.upper
+                )
+                .into());
+            }
+            let raw = info
+                .conversion
+                .to_raw(value, info.a2l_type)
+                .map_err(|e| format!("Failed to set value for '{}'[{}] to {}: {}", name, index, value, e))?;
+            let bytes = info
+                .a2l_type
+                .encode(&raw)
+                .ok_or_else(|| format!("Failed to set value for '{}'[{}]: values of type {} can not be written", name, index, info.a2l_type))?;
+            writes.push((info.a2l_addr.addr.wrapping_add((index * info.a2l_type.size) as u32), bytes));
+        }
+        info!("Setting {} element(s) of calibration variable '{}'", writes.len(), name);
+
+        // A modify group around more than one element
+        let mut grouped = false;
+        if writes.len() > 1 && !self.modify_groups_refused {
+            match self.xcp_client.modify_begin().await {
+                Ok(()) => grouped = true,
+                Err(e) => {
+                    warn!("The target refuses modify groups ({}), parameter elements are written one after the other", e);
+                    self.modify_groups_refused = true;
+                }
+            }
+        }
+        let mut result = Ok(());
+        for (addr, bytes) in &writes {
+            result = self.xcp_client.short_download(*addr, info.a2l_addr.ext, bytes).await;
+            if result.is_err() {
+                break;
+            }
+        }
+        // The group is ended also after a failed write: what was written is applied, as without a group
+        if grouped {
+            let end = self.xcp_client.modify_end().await;
+            if result.is_ok() {
+                result = end;
+            }
+        }
+        result.map_err(|e| format!("Failed to set value for '{}': {}", name, e))?;
         Ok(())
     }
 

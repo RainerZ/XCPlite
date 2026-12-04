@@ -100,6 +100,20 @@ impl A2lType {
             _ => None,
         }
     }
+
+    /// Encode a raw value as little endian bytes of this type
+    /// Returns None for a blob, an unsupported size, or a value of another kind than the type: a raw value from
+    /// A2lConversion::to_raw has the right kind and fits
+    pub fn encode(&self, raw: &A2lValue) -> Option<Vec<u8>> {
+        let bits: u64 = match (self.encoding, self.size, raw) {
+            (A2lTypeEncoding::Unsigned, 1..=8, A2lValue::Unsigned(v)) => *v,
+            (A2lTypeEncoding::Signed, 1..=8, A2lValue::Signed(v)) => *v as u64,
+            (A2lTypeEncoding::Float, 4, A2lValue::Float(v)) => (*v as f32).to_bits() as u64,
+            (A2lTypeEncoding::Float, 8, A2lValue::Float(v)) => v.to_bits(),
+            _ => return None,
+        };
+        Some(bits.to_le_bytes()[..self.size].to_vec())
+    }
 }
 
 //--------------------------------------------------------------------------------------------------------------------------------------------------
@@ -321,6 +335,16 @@ pub struct A2lLimits {
     pub upper: f64,
 }
 
+impl A2lLimits {
+    /// A physical value is within the limits
+    /// With a tolerance of 1e-9 of the limit: the raw value of a limit converted back is not always exactly the limit
+    /// (-20 with factor 0.1 and offset -40 is raw 200, which is -19.999999999999996)
+    pub fn contains(&self, physical: f64) -> bool {
+        let tolerance = |limit: f64| 1e-9 * limit.abs().max(1.0);
+        physical >= self.lower - tolerance(self.lower) && physical <= self.upper + tolerance(self.upper)
+    }
+}
+
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // Calibration object
 
@@ -388,15 +412,9 @@ impl XcpClientCalibrationObject {
     pub fn get_conversion(&self) -> &A2lConversion {
         &self.conversion
     }
-    /// A raw value is within the limits of the A2L file, which are physical values
-    /// With a tolerance of 1e-9 of the limit: the raw value of a limit converted back is not always exactly the limit
-    /// (-20 with factor 0.1 and offset -40 is raw 200, which is -19.999999999999996)
+    /// A raw value is within the limits of the A2L file, which are physical values (see A2lLimits::contains)
     pub fn is_within_limits(&self, raw: A2lValue) -> bool {
-        let tolerance = |limit: f64| 1e-9 * limit.abs().max(1.0);
-        match self.conversion.to_physical_f64(raw) {
-            Some(physical) => physical >= self.a2l_limits.lower - tolerance(self.a2l_limits.lower) && physical <= self.a2l_limits.upper + tolerance(self.a2l_limits.upper),
-            None => false,
-        }
+        self.conversion.to_physical_f64(raw).is_some_and(|physical| self.a2l_limits.contains(physical))
     }
     /// Set the cached value, little endian bytes
     pub fn set_value(&mut self, bytes: &[u8]) {
@@ -576,6 +594,32 @@ mod tests {
         assert!(o.is_within_limits(A2lValue::Unsigned(200)), "raw 200 is -20 degC, the upper limit, not -19.999999999999996");
         assert!(!o.is_within_limits(A2lValue::Unsigned(201)), "raw 201 is -19.9 degC");
         assert!(!o.is_within_limits(A2lValue::Unsigned(255)), "raw 255 is -14.5 degC");
+    }
+
+    #[test]
+    fn encode_is_the_inverse_of_decode() {
+        let cases = [
+            (a2l_type(1, A2lTypeEncoding::Signed), A2lValue::Signed(-2)),
+            (a2l_type(2, A2lTypeEncoding::Unsigned), A2lValue::Unsigned(0xBEEF)),
+            (a2l_type(4, A2lTypeEncoding::Float), A2lValue::Float(0.301)),
+            (a2l_type(8, A2lTypeEncoding::Float), A2lValue::Float(-1.5e-300)),
+        ];
+        for (t, v) in cases {
+            let bytes = t.encode(&v).unwrap();
+            assert_eq!(bytes.len(), t.size);
+            assert_eq!(t.decode(&bytes), Some(v));
+        }
+        assert_eq!(a2l_type(1, A2lTypeEncoding::Signed).encode(&A2lValue::Signed(-1)), Some(vec![0xFF]));
+        // A value of another kind than the type is not encoded
+        assert_eq!(a2l_type(4, A2lTypeEncoding::Float).encode(&A2lValue::Unsigned(1)), None);
+        assert_eq!(a2l_type(2, A2lTypeEncoding::Unsigned).encode(&A2lValue::Label("ON".into())), None);
+    }
+
+    #[test]
+    fn limits_contain_their_ends_within_a_tolerance() {
+        let limits = A2lLimits { lower: -20.0, upper: 1000.0 };
+        assert!(limits.contains(-20.0) && limits.contains(1000.0) && limits.contains(-19.999999999999996));
+        assert!(!limits.contains(-20.1) && !limits.contains(1000.001));
     }
 
     #[test]
