@@ -541,6 +541,11 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
         println!("Calibration variables:");
         if !cal_objects.is_empty() {
             for name in &cal_objects {
+                // Arrays, curves, maps and axes without value
+                if let (Some(description), Some(info)) = (session.describe_parameter(name), session.parameter_info(name)) {
+                    println!(" {} {}:{:08X} {}", info.name, info.a2l_addr.ext, info.a2l_addr.addr, description);
+                    continue;
+                }
                 let p = session.read_parameter(name).await?;
                 if matches!(p.encoding, A2lTypeEncoding::Blob) {
                     println!(" {} = [...]", name);

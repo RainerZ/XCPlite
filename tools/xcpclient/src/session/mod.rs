@@ -649,6 +649,12 @@ impl Session {
         self.xcp_client.parameter_info(name)
     }
 
+    /// Layout of a calibration parameter with more than one element: kind, dimensions, unit and axes, None for a scalar or an
+    /// unknown name
+    pub fn describe_parameter(&self, name: &str) -> Option<String> {
+        self.xcp_client.describe_parameter(name)
+    }
+
     /// Set a calibration parameter to a physical value
     /// value is a number of any type or a ParameterValue. The physical value is checked against the limits of the A2L file
     /// and converted to the raw value with the inverse of the linear conversion of the parameter, if it has one. An integer is

@@ -424,13 +424,14 @@ No arguments. Stops a running recording first, the result then contains its summ
 | `limit` | integer | 50 | Maximum 200 |
 | `offset` | integer | 0 | For the next page |
 
-One line per object, parameters with their current value, read from the target:
+One line per object, parameters with their current value, read from the target. Arrays, curves, maps and axes have no value, their line shows the kind, the dimensions, the unit and the axes (shared with the name of the axis parameter, or fixed):
 
 ```text
-3 of 3 parameters matching '.'
+4 of 4 parameters matching '.'
 params.counter_max  u16 = 1024  limits 0..65535
 params.delay_us  u32 = 1000  limits 0..500000
 params.flow_rate  f32 = 0.301  limits 0..2
+params.curve  f32  curve [8] ms, x axis shared params.curve_axis  limits 0..100
 ```
 
 ```text

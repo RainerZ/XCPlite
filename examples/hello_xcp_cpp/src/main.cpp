@@ -210,8 +210,8 @@ int main(int argc, char *argv[]) {
                      A2L_PARAMETER_COMPONENT(max, "Maximum random number value", "", -100.0, 100.0),     //
                      A2L_MAP_COMPONENT(map, "Demo map", "", 0, 100),                                     //
                      A2L_AXIS_COMPONENT(axis, "Demo axis", "", 0, 100),                                  //
-                     A2L_CURVE_COMPONENT(curve, "Demo curve", "", 0, 2000)                               //
-                     // A2L_CURVE_WITH_AXIS_COMPONENT(curve, "Demo curve", "", 0, 100, axis), // CANape >= 24.0
+                     A2L_CURVE_COMPONENT(curve, "Demo curve", "", 0, 2000),                              //
+                     A2L_CURVE_WITH_AXIS_COMPONENT(curve, "Demo curve", "", 0, 100, axis)                // needs CANape >= 24.0
 
     );
 

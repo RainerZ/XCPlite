@@ -100,6 +100,41 @@ impl XcpClient {
         })
     }
 
+    /// Layout of a calibration parameter with more than one element for --list-cal: kind, dimensions, unit and axes,
+    /// "curve [8] ms, x axis shared params.curve_axis", None for a scalar or an unknown name
+    pub fn describe_parameter(&self, name: &str) -> Option<String> {
+        let info = self.parameter_info(name)?;
+        if info.dim[0] <= 1 && info.dim[1] <= 1 {
+            return None;
+        }
+        let kind = if info.axis {
+            "axis"
+        } else if info.axes[1].is_some() {
+            "map"
+        } else if info.axes[0].is_some() {
+            "curve"
+        } else {
+            "array"
+        };
+        let mut s = if info.dim[1] > 1 {
+            format!("{} [{}x{}]", kind, info.dim[0], info.dim[1])
+        } else {
+            format!("{} [{}]", kind, info.dim[0])
+        };
+        if !info.unit.is_empty() {
+            s.push_str(&format!(" {}", info.unit));
+        }
+        for (axis, letter) in info.axes.iter().zip(["x", "y"]) {
+            match axis {
+                Some(XcpAxis::Shared(name)) => s.push_str(&format!(", {} axis shared {}", letter, name)),
+                Some(XcpAxis::Fixed(conversion)) if conversion == "NO_COMPU_METHOD" => s.push_str(&format!(", {} axis fixed", letter)),
+                Some(XcpAxis::Fixed(conversion)) => s.push_str(&format!(", {} axis fixed {}", letter, conversion)),
+                None => {}
+            }
+        }
+        Some(s)
+    }
+
     /// Create a calibration object by name from the registry and upload its current value from the XCP server
     /// name may be a regular expression matching exactly one characteristic
     pub async fn create_calibration_object(&mut self, name: &str) -> Result<XcpCalibrationObjectHandle, Box<dyn Error>> {
@@ -971,5 +1006,11 @@ mod tests {
             [Some(XcpAxis::Fixed("NO_COMPU_METHOD".to_string())), Some(XcpAxis::Shared("params.curve_axis".to_string()))]
         );
         assert_eq!(client.parameter_info("params.delay_us").unwrap().axes, [None, None]);
+
+        assert_eq!(client.describe_parameter("params.curve").unwrap(), "curve [8], x axis shared params.curve_axis");
+        assert_eq!(client.describe_parameter("params.curve_axis").unwrap(), "axis [8]");
+        assert_eq!(client.describe_parameter("params.map").unwrap(), "map [3x4], x axis fixed, y axis shared params.curve_axis");
+        assert_eq!(client.describe_parameter("params.delay_us"), None);
+        assert_eq!(client.describe_parameter("params.unknown"), None);
     }
 }

@@ -39,7 +39,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{A2lSource, DefaultEvent, EpkCheck, ParameterInfo, ParameterValue, Session, TargetInfo};
 use crate::value_writer::{LastValue, ValueStore};
-use crate::xcp_client::{A2lTypeEncoding, A2lValue, TransportProtocol, XcpMeasurementInfo, XcpTextDecoder};
+use crate::xcp_client::{A2lTypeEncoding, A2lValue, TransportProtocol, XcpMeasurementInfo, XcpParameterInfo, XcpTextDecoder};
 
 mod measure;
 pub use measure::{MeasureRequest, SAMPLE_DURATION_DEFAULT_MS, SAMPLE_DURATION_MAX_MS, SAMPLE_NAMES_MAX, SampleRequest};
@@ -388,6 +388,15 @@ fn parameter_limits(p: &ParameterInfo) -> String {
 /// One line of the parameter list: name, type, value and limits
 fn parameter_line(p: &ParameterInfo) -> String {
     format!("{}  {} = {}  limits {}", p.name, type_name(p.encoding, p.size), parameter_value(p), parameter_limits(p))
+}
+
+/// One line of the parameter list for a parameter with more than one element: name, type and layout instead of a value, limits
+fn parameter_layout_line(info: &XcpParameterInfo, description: &str) -> String {
+    let mut line = format!("{}  {}  {}", info.name, type_name(info.a2l_type.encoding, info.a2l_type.size), description);
+    if let Some(limits) = &info.limits {
+        line.push_str(&format!("  limits {}..{}", format_number(limits.lower), format_number(limits.upper)));
+    }
+    line
 }
 
 /// One line of the measurement list: name, type with dimensions, unit and event
@@ -856,6 +865,10 @@ impl SessionActor {
         let mut lines = vec![list_header(page.len(), names.len(), "parameters", &request)];
         let mut lost = None;
         for name in page {
+            if let (Some(description), Some(info)) = (session.describe_parameter(name), session.parameter_info(name)) {
+                lines.push(parameter_layout_line(&info, &description));
+                continue;
+            }
             match session.read_parameter(name).await {
                 Ok(parameter) => lines.push(parameter_line(&parameter)),
                 Err(e) => {
@@ -1116,6 +1129,32 @@ mod tests {
             value: Some(ParameterValue::Unsigned(1024)),
         };
         assert_eq!(parameter_line(&p), "params.counter_max  u16 = 1024  limits 0..65535");
+    }
+
+    #[test]
+    fn test_parameter_layout_line() {
+        let info = XcpParameterInfo {
+            name: "params.curve".to_string(),
+            a2l_addr: A2lAddr {
+                ext: 0,
+                addr: 0x80010034,
+                event: None,
+            },
+            a2l_type: crate::xcp_client::A2lType {
+                size: 4,
+                encoding: A2lTypeEncoding::Float,
+            },
+            dim: [8, 1],
+            axis: false,
+            axes: [Some(crate::xcp_client::XcpAxis::Shared("params.curve_axis".to_string())), None],
+            unit: "ms".to_string(),
+            limits: Some(A2lLimits { lower: 0.0, upper: 100.0 }),
+            conversion: crate::xcp_client::A2lConversion::default(),
+        };
+        assert_eq!(
+            parameter_layout_line(&info, "curve [8] ms, x axis shared params.curve_axis"),
+            "params.curve  f32  curve [8] ms, x axis shared params.curve_axis  limits 0..100"
+        );
     }
 
     #[test]
