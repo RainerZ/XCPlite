@@ -7,80 +7,38 @@ xcpclient is released together with XCPlite. Each entry names the xcpclient vers
 
 ## [4.3.0] - XCPlite V2.5.0
 
-- Uploaded A2L and ELF files are written to a temporary file `<file>.part`, which gets its name when the upload is complete. An existing file is not touched before, a failed upload leaves no empty file.
-
-- Measurement of arrays and  objects of any size.
-
-- New option `--max-struct-array <N>` (default 16, 0 = no limit): an array of structs with more elements is no longer unrolled into one variable per element and member (`points_._3.x`), it stays one variable of the struct type, which is not listed and can not be measured or calibrated, a warning names it.
-
-- Calibration with physical values. Checked against the limits of the A2L file (which are physical) and converts it to the raw value with the inverse of the parameter's linear conversion (factor, offset).
-
+- Support for of arrays and objects of any size. `--list-cal` shows the values of arrays, curves and axes, at most 16 elements.
+- New option `--max-struct-array <N>` to unroll array of structs
+- Calibration with physical values.
 - Support for axes (`AXIS_PTS`). Treated like a curve. An axis with an event is measurable.
-
-; `Session::read_parameter` returns the physical value and the unit. Before, the value was written raw and the raw value was checked against the physical limits, which was wrong for every parameter with a conversion. A floating point value for an integer parameter is rounded to the nearest integer instead of truncated, and a raw value which does not fit into the type of the parameter is an error instead of being cut off. An enum parameter is written and read by its number. `--cal` and `--list-cal` of the command line and the MCP tools `xcp_write` and `xcp_list_parameters` work with physical values too. The low level setters `XcpClient::set_value_u64/i64/f64` still take raw values, their limit check uses the physical value. An `f32` parameter reads as the shortest decimal of the `f32` (`0.301`, not `0.3009999990463257`), as a measured value does.
-
 - Command-line help: the text is wrapped to the terminal width, the options are grouped. `-h` shows a one-line summary per option, `--help` the details.
-
 - xcpclient no longer panics, errors are reported with an error message and exit status.
-
 - An error is reported once. An EPK mismatch is logged as a warning, it is an error only if it is not accepted.
+- The EPK of an ELF file is compared with the EPK of the target.
+- Write `XCP_104.aml` next to an A2L file which was uploaded, loaded or created without `--embed-aml`.
 
-- `--mea` with names or a regular expression which match no signal that can be measured is an error with exit status 1. Before, it was a warning and the exit status was 0.
-
-- A measurement whose stop command fails (connection lost) completes its output files. Before, an MDF file could stay unfinalized when the receive task had terminated.
-
-- The EPK of an ELF file is compared with the EPK of the target, when an A2L file is created from it while connected. A mismatch is handled like the one of a loaded A2L file: the command line asks or needs `--yes` and ends with exit status 1 otherwise.
-
-
-
-- Fixed: an A2L upload (`--upload-a2l`, MCP `xcp_connect`) emptied the A2L file of an XCPlite application running in the same directory, when the A2L name contains a dot (`hello_xcp_V2.3`, the EPK is part of the name). The upload then failed with `A2L upload failed`. The check which avoids overwriting this file, and the name `<name>_upload.a2l` used instead, were built with `Path::with_extension`, which takes `.3` as the file extension. The default name of the parameter file (`--upload-bin`, `--download-bin` without `--bin`) had the same problem with an ECU name with a dot.
-
-- Fixed: loading an A2L file failed with `Failed to load included file XCP_104.aml`, when `XCP_104.aml` was neither next to the A2L file nor in the working directory (`--upload-a2l`, `--a2l`, `--fix-a2l`, `--test`). xcpclient now writes `XCP_104.aml` next to an A2L file which it uploads, loads or creates without `--embed-aml`, if it is not there. An existing file is not replaced. Before, only the MCP server mode did this.
-
-
+Fixed:
+- An A2L upload (`--upload-a2l`, MCP `xcp_connect`) works, when the A2L name contained a dot (`hello_xcp_V2.3`.
 
 xcpclient library:
+- The functions of xcpclient (connect, A2L upload/create/load, parameter read/write, parameter files, measurement) are now methods of a `Session` struct in a library. The session maintains online/offline and measurement running state. Added various examples how to use the library.
+- New cargo feature `cli` (default on) needed by the command line tool enables the crates it needs (clap, figment, env_logger). 
+- Support for consistent modify groups.
 
-- The steps of xcpclient (connect, A2L upload/create/load, parameter read/write, parameter files, measurement) are methods of a `Session` in the library instead of one function in `main.rs`. The writers and `a2l_fix` are modules of the library.
-- New cargo feature `cli` (default on) for the command line tool and the crates it needs (clap, figment, env_logger). 
+MCP server:
+- New MCP server mode (`--mcp`, `--mcp-read-only`, `--mcp-dir`, cargo feature `mcp`, default off: `cargo install --path . --locked --features mcp`): xcpclient offers its functions as tools to an AI assistant and keeps the XCP connection between the tool calls, see `docs/MCP.md`. The MCP server is part of the command line tool, not of the library.
 
-
-MCP server mode:
-- New MCP server mode (`--mcp`, `--mcp-read-only`, `--mcp-dir`, cargo feature `mcp`, default off: `cargo install --path . --locked --features mcp`): xcpclient offers its functions as tools to an AI assistant and keeps the XCP connection between the tool calls, see `docs/MCP.md`. The MCP server is part of the command line tool, not of the library (no `xcpclient::mcp`, no example `mcp_server`), the library has no MCP dependencies. `a2l_file_path` is exported by the library.
-
-
-
-Experiemental variable length signals (VLSD):
-
-- VLSD prototype (variable length objects, see [docs/VLSD.md](../../docs/VLSD.md)): xcpclient needs `xcp_registry` 0.2.2 from crates.io, because of the A2L reader support for `BLOB` objects.
-- `BLOB` objects of an A2L file are measurement variables: `--list-mea` shows them as `blob`, `--mea` measures them with their maximum size, the console output shows no value.
-- VLSD DAQ lists: a `BLOB` with a measurement `<name>.length` is measured with a VLSD DAQ list (mode bit 0x80), which transfers only the actual length per event, when the XCP server reports driver version 0x25 or higher. The DAQ decoder reassembles the samples from their DTOs, a sample with a lost DTO is dropped. `--list-mea` marks VLSD objects, the console shows the length and the first 16 bytes in hex. A measurement of VLSD objects with an output without VLSD support (`DaqWriter::supports_vlsd`: MDF, CSV, Perfetto) is an error, it is not started. The values of the MCP tools `xcp_read` and `xcp_sample` leave VLSD objects out. A server which rejects the mode bit (built without `OPTION_DAQ_VLSD`) is reported as error.
+Experimental variable length signals (VLSD):
+- See [docs/VLSD.md](../../docs/VLSD.md)).
+- `BLOB` objects of an A2L file are measurement variables. `BLOB` objects may be larger than 65535 bytes.
+- A `BLOB` with a measurement `<name>.length` is measured with a VLSD DAQ list (mode bit 0x80), which transfers only the actual length per event. The DAQ decoder reassembles the samples from their DTOs, a sample with a lost DTO is dropped. 
 - MCAP output of VLSD objects: one channel per object with the topic `/<object name>`, schema encoding `omgidl` (IDL and root type from the `ObjectDescription` annotation of the `BLOB`), message encoding `cdr`, the format of Foxglove for CDR messages. Samples with length 0 are skipped.
-- An output (`DaqWriter`) whose start fails is an error, the measurement is not started. Before, the output was stopped and the measurement ran without it, the error was only logged: an MCP recording into an MDF file of a VLSD object gave an empty file and no error. An output which fails during the measurement is still stopped, the others go on. The output files created for a measurement which is not started are deleted, files which existed before are kept.
-- `BLOB` objects larger than 65535 bytes: `xcp_registry` 0.2.2 stores the size of a `BLOB` in `McValueType::Blob { idl, size }` (u32) instead of the x dimension (u16), larger ones were skipped. `--list-mea` shows the size of a `BLOB` as `<size> byte blob` instead of `1 byte blob [<size>x1]`. A `BLOB` without VLSD measurement, which does not fit into one DAQ list, is skipped with a warning, like an array.
-- `Session::parameter_info`: description of a calibration parameter (type, dimensions, unit, limits, conversion) from the A2L file, without a connection. `XcpParameterInfo`, `A2lConversion`, `A2lLimits` and `A2lType` are exported.
-- Calibration of arrays, curves and maps by element: `Session::write_parameter_elements(name, &[(index, value)])` writes physical values to elements, counted row-major (`y * x_dim + x`). Every element is checked first (index, limits, raw value), nothing is written if one is invalid. More than one element is written in one modify group (XCPlite user commands 1 and 2), so the target applies them together; a target which refuses it gets the elements one after the other, with a warning, until the next connect.
-
-- `Session::write_parameters(&[(name, &[(index, value)])])` writes elements of several parameters in one modify group, every element of every parameter checked first; `write_parameter_elements` is this for one parameter. `Session::check_parameter_elements` checks elements as a write does (index, limits, raw value) without writing, and without a connection: for a client which stages values first and writes them later.
+- A measurement of VLSD objects with an output without VLSD support (MDF, CSV, Perfetto) is an error, it is not started.
 
 
+## [4.1.0,4.2.0] - XCPlite V2.4.3 (2026-11-26)
 
-
-
-- `--list-cal` and the MCP tool `xcp_list_parameters` show arrays, curves, maps and axes without a value: kind, dimensions, unit and axes (`curve [7] ms, x axis shared kParameters.test_axis_x`, `x axis fixed`). Before, they showed the value of the first element as if it was a scalar. New `Session::describe_parameter`.
-
-- `--list-cal` shows the values of arrays, curves and axes after their layout, at most 16 elements as the MCP tool `xcp_read` does (`= [-3 -2 -1 0 1 2 3]`, `(16 of 28 elements)`). A map is shown row by row below its layout, one line per y with its x values, at most 16 rows (`... (16 of 32 rows)`). `xcp_list_parameters` still shows the layout only. `format_values` (the text of the values of an object with unit) and `format_rows` (the values of a map row by row) are exported.
-
-
-
-
-
-
-
-
-## [4.2.0] - XCPlite V2.4.3 (2026-11-26)
-
-Version 4.1.0 existed only on the development branch and was not released.
+Version 4.1.0 and 4.2.0 existed only on the development branch and was not released.
 
 - New option `--perfetto <file>`: writes spans, span links and signals as a trace file for Perfetto (Chrome Trace Event JSON format), see `README.md`. The span and link signals needed for the trace are automatically added to the measurement (option `--trace-auto`).
 - Print values in physical unit or as enum strings in console and csv. Enum conversion is used to display span names.
