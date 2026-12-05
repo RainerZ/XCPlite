@@ -64,10 +64,10 @@ cpp_demangle = "0.5"
 
 # Registry
 # From crates.io
-xcp_registry = { version = "0.2", features = ["a2l_reader"] }
+# xcp_registry = { version = "0.2", features = ["a2l_reader"] }
 # From a local clone of https://github.com/RainerZ/xcp-registry
-# Temporarily
-# xcp_registry = { path = "../../../xcp-registry/xcp_registry", features = ["a2l_reader"] }
+# Temporarily, until xcp_registry 0.2.1 (AXIS_PTS, CURVE and MAP sizes from AXIS_DESCR) is released
+xcp_registry = { path = "../../../xcp-registry/xcp_registry", features = ["a2l_reader"] }
 
 # Session actor: catch a panic of a command
 futures-util = "0.3.34"

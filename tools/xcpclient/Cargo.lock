@@ -1575,8 +1575,6 @@ dependencies = [
 [[package]]
 name = "xcp_registry"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15d61e124d41d245831641f2c48ff0670117676915ff99f21c701b5859db23d9"
 dependencies = [
  "a2lfile",
  "log",
@@ -1590,8 +1588,6 @@ dependencies = [
 [[package]]
 name = "xcp_registry_derive"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebb21f2dce74a4416206a5b2de2da446fa548a05aadf3a7bca1e1051bbf0c9aa"
 dependencies = [
  "proc-macro2",
  "quote",
