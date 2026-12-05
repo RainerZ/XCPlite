@@ -10,7 +10,7 @@ These scenarios need a built target and take about a minute. The tests which nee
 
 ```bash
 ./build.sh                                # build/hello_xcp
-cargo build --release                     # in tools/xcpclient
+cargo build --release --features mcp      # in tools/xcpclient
 python3 tests/mcp/run_all.py              # all scenarios
 python3 tests/mcp/measure.py              # one scenario, with its output
 ```

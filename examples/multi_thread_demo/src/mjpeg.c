@@ -23,7 +23,7 @@
 // JPEG encoder, the implementation is in work.c
 #include "stb_image_write.h"
 
-#define JPEG_MAX_SIZE (256 * 1024)    // Maximum size of a JPEG image, a larger image is dropped (800x600, quality 75: 10..148 KB)
+#define JPEG_MAX_SIZE (256 * 1024) // Maximum size of a JPEG image, a larger image is dropped (800x600, quality 75: 10..148 KB)
 _Static_assert(JPEG_MAX_SIZE % 1024 == 0, "JPEG_MAX_SIZE must be a multiple of the row size 1024");
 #define MJPEG_REQUEST_TIMEOUT_MS 2000 // Timeout for receiving the HTTP request
 #define MJPEG_POLL_US 2000            // Poll interval for a new frame or a new JPEG image
@@ -40,8 +40,8 @@ static const char kNotFound[] = "HTTP/1.0 404 Not Found\r\nContent-Type: text/pl
 #define JPEG_ROW_SIZE 1024
 static uint8_t jpeg[JPEG_MAX_SIZE / JPEG_ROW_SIZE][JPEG_ROW_SIZE]; // JPEG image, the first jpeg_size bytes are valid
 static uint8_t *const jpeg_bytes = &jpeg[0][0];                    // The same buffer as bytes
-static uint32_t jpeg_size = 0;      // Size of the JPEG image in bytes
-static uint32_t jpeg_image = 0;     // Number of the image of the application (mjpeg_publish)
+static uint32_t jpeg_size = 0;                                     // Size of the JPEG image in bytes
+static uint32_t jpeg_image = 0;                                    // Number of the image of the application (mjpeg_publish)
 
 static struct {
     volatile bool run;
@@ -237,11 +237,11 @@ bool mjpeg_start(uint16_t port, uint32_t width, uint32_t height, int quality) {
     A2lSetAbsoluteAddrMode(jpeg);
     A2lCreateMeasurement(jpeg_size, "Size of the JPEG image in bytes");
     A2lCreateMeasurement(jpeg_image, "Number of the image");
+    // @@@@ NOTE: This creates a CHARACTERISTIC VAL_BLK  with MATRIX_DIM 1024 256 and a fixed event, which may be unusual for some A2L tools
     A2lCreateMeasurementMatrix(jpeg, "JPEG image, the first jpeg_size bytes are valid");
 
     static const uint8_t any_addr[4] = {0, 0, 0, 0}; // All interfaces
-    if (!socketOpen(&gMjpeg.listen_socket, SOCKET_MODE_TCP | SOCKET_MODE_REUSEADDR) || !socketBind(gMjpeg.listen_socket, any_addr, port) ||
-        !socketListen(gMjpeg.listen_socket)) {
+    if (!socketOpen(&gMjpeg.listen_socket, SOCKET_MODE_TCP | SOCKET_MODE_REUSEADDR) || !socketBind(gMjpeg.listen_socket, any_addr, port) || !socketListen(gMjpeg.listen_socket)) {
         printf("MJPEG: HTTP server on port %u could not be started\n", port);
         socketClose(&gMjpeg.listen_socket);
         return false;

@@ -22,9 +22,13 @@ use figment::{
     providers::{Format, Toml},
 };
 
-use xcpclient::{A2lOptions, A2lTypeEncoding, DefaultEvent, MeasurementOptions, Session, TransportProtocol, XcpTextDecoder, parse_dest_addr};
+use xcpclient::{A2lOptions, A2lTypeEncoding, DefaultEvent, MeasurementOptions, Session, TransportProtocol, XcpTextDecoder, format_rows, format_values, parse_dest_addr};
 
 mod xcp_test_executor;
+
+// MCP server mode (--mcp), see docs/MCP.md
+#[cfg(feature = "mcp")]
+mod mcp;
 use xcp_test_executor::test_executor;
 
 //-----------------------------------------------------------------------------
@@ -541,9 +545,22 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
         println!("Calibration variables:");
         if !cal_objects.is_empty() {
             for name in &cal_objects {
-                // Arrays, curves, maps and axes without value
+                // Arrays, curves, maps and axes with their layout, the unit is part of it
                 if let (Some(description), Some(info)) = (session.describe_parameter(name), session.parameter_info(name)) {
-                    println!(" {} {}:{:08X} {}", info.name, info.a2l_addr.ext, info.a2l_addr.addr, description);
+                    print!(" {} {}:{:08X} {}", info.name, info.a2l_addr.ext, info.a2l_addr.addr, description);
+                    if session.is_connected() {
+                        let (values, _unit) = session.read_value(name).await?;
+                        if info.dim[1] > 1 {
+                            // A map row by row, one row per y
+                            println!();
+                            for row in format_rows(&values, info.dim[0] as usize) {
+                                println!("   {}", row);
+                            }
+                            continue;
+                        }
+                        print!(" = {}", format_values(&values, ""));
+                    }
+                    println!();
                     continue;
                 }
                 let p = session.read_parameter(name).await?;
@@ -856,7 +873,7 @@ async fn main() -> ExitCode {
 // logger writes to stderr
 #[cfg(feature = "mcp")]
 async fn run_mcp(args: Args, logger: env_logger::Logger, log_level: log::LevelFilter) -> Result<(), Box<dyn Error>> {
-    use xcpclient::mcp::McpOptions;
+    use mcp::McpOptions;
 
     // The options which select an action of the command line are not available, the MCP host selects the actions with tool calls
     let actions = [
@@ -904,7 +921,7 @@ async fn run_mcp(args: Args, logger: env_logger::Logger, log_level: log::LevelFi
         file_dir: if args.mcp_dir.is_empty() { None } else { Some(args.mcp_dir.into()) },
         read_only: args.mcp_read_only,
     };
-    Ok(xcpclient::mcp::run(options, logger, log_level).await?)
+    Ok(mcp::run(options, logger, log_level).await?)
 }
 
 // Select protocol and addresses, run the XCP client or the test executor

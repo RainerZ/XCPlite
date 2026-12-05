@@ -4,7 +4,7 @@
 //
 // An MCP server offers tools to a language model: functions with a name, a description and typed arguments. This module defines
 // the tools of xcpclient with the MCP SDK (rmcp) and serves them on stdin/stdout. It has no XCP knowledge: a tool forwards its
-// arguments to the session actor (session::SessionHandle) and returns the text of the reply. A reply Err is a tool execution
+// arguments to the session actor (actor::SessionHandle) and returns the text of the reply. A reply Err is a tool execution
 // error (isError), the model reads it and reacts.
 //
 // The names, descriptions and argument documentation in this file are the interface to the model: it has nothing else to
@@ -23,11 +23,15 @@ use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_route
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::session::{
-    ConnectRequest, CreateA2lRequest, DefaultEvent, LIST_LIMIT_DEFAULT, ListRequest, LoadA2lRequest, MeasureRequest, SampleRequest, SessionDefaults, SessionHandle,
-    default_file_dir,
-};
-use crate::xcp_client::TransportProtocol;
+use xcpclient::DefaultEvent;
+use xcpclient::xcp_client::TransportProtocol;
+
+// The session actor: owns the Session, executes one tool call at a time
+mod actor;
+use actor::{ConnectRequest, CreateA2lRequest, LIST_LIMIT_DEFAULT, ListRequest, LoadA2lRequest, MeasureRequest, SampleRequest, SessionDefaults, SessionHandle, default_file_dir};
+
+// Capture of warnings and errors of the log, to return them with the result of a tool call
+mod log_capture;
 
 mod stdio;
 use stdio::protect_stdout;
@@ -509,7 +513,7 @@ impl Default for McpOptions {
             a2l: String::new(),
             elf: String::new(),
             default_event: None,
-            max_struct_array: crate::session::DEFAULT_MAX_STRUCT_ARRAY,
+            max_struct_array: xcpclient::DEFAULT_MAX_STRUCT_ARRAY,
             file_dir: None,
             read_only: false,
         }
@@ -524,9 +528,9 @@ impl Default for McpOptions {
 /// while a tool runs are part of its result, independent of log_level.
 ///
 /// Exit the process when it returns: the runtime would wait for the blocking read of stdin, which can not be cancelled.
-pub async fn run(options: McpOptions, logger: impl log::Log + 'static, log_level: log::LevelFilter) -> crate::Result<()> {
+pub async fn run(options: McpOptions, logger: impl log::Log + 'static, log_level: log::LevelFilter) -> xcpclient::Result<()> {
     let output = protect_stdout().map_err(|e| format!("Could not redirect stdout for the MCP server mode: {}", e))?;
-    crate::log_capture::CaptureLogger::install(logger, log_level).map_err(|e| format!("Could not install the logger of the MCP server mode: {}", e))?;
+    log_capture::CaptureLogger::install(logger, log_level).map_err(|e| format!("Could not install the logger of the MCP server mode: {}", e))?;
     info!("xcp_client - version {}", env!("CARGO_PKG_VERSION"));
     debug!("{:#?}", options);
 
@@ -598,7 +602,6 @@ async fn terminate_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::SessionDefaults;
 
     fn session() -> SessionHandle {
         SessionHandle::spawn(SessionDefaults {
@@ -610,7 +613,7 @@ mod tests {
             a2l: String::new(),
             elf: String::new(),
             default_event: None,
-            max_struct_array: crate::session::DEFAULT_MAX_STRUCT_ARRAY,
+            max_struct_array: xcpclient::DEFAULT_MAX_STRUCT_ARRAY,
             file_dir: std::env::temp_dir().join("xcpclient-test"),
         })
         .unwrap()

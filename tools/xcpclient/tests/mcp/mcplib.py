@@ -27,7 +27,7 @@ def _xcpclient():
     builds = [XCPCLIENT_DIR / "target" / build / "xcpclient" for build in ("release", "debug")]
     builds = [build for build in builds if build.exists()]
     if not builds:
-        sys.exit("xcpclient is not built: run 'cargo build' in tools/xcpclient, or set XCPCLIENT")
+        sys.exit("xcpclient is not built: run 'cargo build --features mcp' in tools/xcpclient, or set XCPCLIENT")
     return str(max(builds, key=lambda build: build.stat().st_mtime))
 
 

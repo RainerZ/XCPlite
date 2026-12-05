@@ -253,6 +253,7 @@ bool work_init(void) {
 
     // Measure the iteration counts of the image as a matrix with the event batch_done, triggered by main.c after work_complete
     A2lSetAbsoluteAddrMode(batch_done);
+    // @@@@ NOTE: This creates a characteristic with MATRIX_DIM and a fixed event, which may be unusual for some tools
     A2lCreateMeasurementMatrix(pixels, "Mandelbrot iteration count per pixel, 255 = in the set");
 
     // Allocate the RGB image
@@ -390,8 +391,7 @@ bool work_complete(uint32_t lines) {
     if (p->continuous) {
         printf(" (zoom %u)", gZoomImage);
     }
-    printf(": x=%g, y=%g, width=%g, %dx%d, render %.1f ms", p->x, p->y, p->width, X_RES, Y_RES,
-           (double)(t1 - gRenderStartTime) / 1e6);
+    printf(": x=%g, y=%g, width=%g, %dx%d, render %.1f ms", p->x, p->y, p->width, X_RES, Y_RES, (double)(t1 - gRenderStartTime) / 1e6);
     if (!ok) {
         printf(", failed to write %s\n", IMAGE_FILE_NAME);
         return false;

@@ -1,5 +1,5 @@
 //-----------------------------------------------------------------------------
-// Module session::actor::files
+// Module mcp::actor::files
 // The file operations of the session actor: A2L files and parameter files
 //
 //   load A2L          Load or replace the description of the connected target: from an A2L file, created from an ELF file,
@@ -20,9 +20,9 @@ use std::path::Path;
 use log::{debug, error, info, trace, warn};
 
 use super::{NOT_CONNECTED, SessionActor, TransportProtocol, format_size};
-use crate::log_capture;
-use crate::session::{A2lInfo, A2lOptions, A2lSource, DefaultEvent, EpkCheck, Session, a2l_file_path, parse_dest_addr};
-use crate::xcp_client::provide_aml;
+use crate::mcp::log_capture;
+use xcpclient::{A2lInfo, A2lOptions, A2lSource, DefaultEvent, EpkCheck, Session, a2l_file_path, parse_dest_addr};
+use xcpclient::xcp_client::provide_aml;
 
 //------------------------------------------------------------------------
 // Requests
@@ -148,7 +148,7 @@ impl SessionActor {
 
     // The decision about an EPK mismatch between a file and the target: accepted by the request, or an error which says how
     // to accept it. file is what has the other EPK ("A2L file", "ELF file"), tool is the tool to call again
-    fn confirm_epk_mismatch(accept: bool, file: &'static str, tool: &'static str) -> impl Fn(&str, &str) -> crate::Result<()> {
+    fn confirm_epk_mismatch(accept: bool, file: &'static str, tool: &'static str) -> impl Fn(&str, &str) -> xcpclient::Result<()> {
         move |file_epk: &str, ecu_epk: &str| {
             if accept {
                 Ok(())

@@ -1,5 +1,5 @@
 //-----------------------------------------------------------------------------
-// Module session::actor
+// Module mcp::actor
 // The session actor: the one XCP session of a long running process (MCP server mode)
 //
 // The actor is a task on its own thread which owns the session (Session) and its state. It takes one command at a time from a
@@ -37,12 +37,12 @@ use log::{debug, error, info, trace, warn};
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{A2lSource, DefaultEvent, EpkCheck, ParameterInfo, ParameterValue, Session, TargetInfo};
-use crate::value_writer::{LastValue, ValueStore};
-use crate::xcp_client::{A2lTypeEncoding, A2lValue, TransportProtocol, XcpMeasurementInfo, XcpParameterInfo, XcpTextDecoder};
+use xcpclient::{A2lSource, DefaultEvent, EpkCheck, ParameterInfo, ParameterValue, Session, TargetInfo, format_values};
+use xcpclient::value_writer::{LastValue, ValueStore};
+use xcpclient::xcp_client::{A2lTypeEncoding, TransportProtocol, XcpMeasurementInfo, XcpParameterInfo, XcpTextDecoder};
 
 mod measure;
-pub use measure::{MeasureRequest, SAMPLE_DURATION_DEFAULT_MS, SAMPLE_DURATION_MAX_MS, SAMPLE_NAMES_MAX, SampleRequest};
+pub use measure::{MeasureRequest, SampleRequest};
 use measure::{PendingSample, Recording};
 
 mod files;
@@ -56,8 +56,6 @@ const SERV_TEXT_LINES: usize = 20;
 pub const LIST_LIMIT_DEFAULT: usize = 50;
 pub const LIST_LIMIT_MAX: usize = 200;
 pub const READ_NAMES_MAX: usize = 50;
-/// Number of array elements shown for a value
-const ARRAY_ELEMENTS_SHOWN: usize = 16;
 
 //------------------------------------------------------------------------
 // Requests
@@ -421,26 +419,6 @@ fn measurement_line(m: &XcpMeasurementInfo) -> String {
     line
 }
 
-/// The values of an object with unit: "17.5 Volt", "[0 1 2 ...] (16 of 32 elements)"
-fn format_values(values: &[A2lValue], unit: &str) -> String {
-    let mut text = if values.len() == 1 {
-        values[0].to_string()
-    } else {
-        let shown: Vec<String> = values.iter().take(ARRAY_ELEMENTS_SHOWN).map(|v| v.to_string()).collect();
-        if values.len() > ARRAY_ELEMENTS_SHOWN {
-            format!("[{} ...] ({} of {} elements)", shown.join(" "), ARRAY_ELEMENTS_SHOWN, values.len())
-        } else {
-            format!("[{}]", shown.join(" "))
-        }
-    };
-    // The unit of an enum is its label list, the value is the label then
-    if !unit.is_empty() && !values.iter().any(|v| v.as_label().is_some()) {
-        text.push(' ');
-        text.push_str(unit);
-    }
-    text
-}
-
 /// Header line of a list page
 fn list_header(shown: usize, total: usize, what: &str, request: &ListRequest) -> String {
     let mut header = format!("{} of {} {} matching '{}'", shown, total, what, request.pattern);
@@ -733,7 +711,7 @@ impl SessionActor {
     async fn resolve_dest_addr(&self, request: &ConnectRequest) -> Result<SocketAddr, String> {
         let host = request.host.as_deref().unwrap_or(&self.defaults.dest_addr).trim();
         let default_port = request.port.unwrap_or(self.defaults.port);
-        let mut dest_addr = match super::parse_dest_addr(host, default_port) {
+        let mut dest_addr = match xcpclient::parse_dest_addr(host, default_port) {
             Ok(addr) => addr,
             Err(_) => {
                 // Not an IP address, resolve the host name
@@ -993,7 +971,7 @@ impl SessionActor {
 
     // Read the old value, check the limits, write and read back
     async fn write_parameter(session: &mut Session, name: &str, value: f64) -> Result<String, WriteError> {
-        let failed = |e: crate::Error| WriteError::Failed(e.to_string());
+        let failed = |e: xcpclient::Error| WriteError::Failed(e.to_string());
         let old = session.read_parameter(name).await.map_err(failed)?;
         if value < old.limits.lower || value > old.limits.upper {
             return Err(WriteError::Refused(format!(
@@ -1030,7 +1008,7 @@ enum WriteError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xcp_client::{A2lAddr, A2lLimits, A2lType};
+    use xcpclient::xcp_client::{A2lAddr, A2lLimits, A2lType};
 
     fn defaults() -> SessionDefaults {
         SessionDefaults {
@@ -1042,7 +1020,7 @@ mod tests {
             a2l: String::new(),
             elf: String::new(),
             default_event: None,
-            max_struct_array: crate::session::DEFAULT_MAX_STRUCT_ARRAY,
+            max_struct_array: xcpclient::DEFAULT_MAX_STRUCT_ARRAY,
             file_dir: std::env::temp_dir().join("xcpclient-test"),
         }
     }
@@ -1140,16 +1118,16 @@ mod tests {
                 addr: 0x80010034,
                 event: None,
             },
-            a2l_type: crate::xcp_client::A2lType {
+            a2l_type: xcpclient::xcp_client::A2lType {
                 size: 4,
                 encoding: A2lTypeEncoding::Float,
             },
             dim: [8, 1],
             axis: false,
-            axes: [Some(crate::xcp_client::XcpAxis::Shared("params.curve_axis".to_string())), None],
+            axes: [Some(xcpclient::xcp_client::XcpAxis::Shared("params.curve_axis".to_string())), None],
             unit: "ms".to_string(),
             limits: Some(A2lLimits { lower: 0.0, upper: 100.0 }),
-            conversion: crate::xcp_client::A2lConversion::default(),
+            conversion: xcpclient::xcp_client::A2lConversion::default(),
         };
         assert_eq!(
             parameter_layout_line(&info, "curve [8] ms, x axis shared params.curve_axis"),
@@ -1181,15 +1159,6 @@ mod tests {
         m.event_name = None;
         m.a2l_addr.event = None;
         assert_eq!(measurement_line(&m), "SigGen1.input  f64[8x4]  no event, needs default_event");
-    }
-
-    #[test]
-    fn test_format_values() {
-        assert_eq!(format_values(&[A2lValue::Float(17.5)], "Volt"), "17.5 Volt");
-        assert_eq!(format_values(&[A2lValue::Label("RUNNING".to_string())], "0:IDLE,1:RUNNING"), "RUNNING");
-        let array: Vec<A2lValue> = (0..32).map(A2lValue::Unsigned).collect();
-        assert_eq!(format_values(&array[..3], ""), "[0 1 2]");
-        assert_eq!(format_values(&array, ""), "[0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 ...] (16 of 32 elements)");
     }
 
     #[test]

@@ -29,9 +29,9 @@
 //! }
 //! ```
 //!
-//! Cargo features, both on by default: `cli` builds the command line
-//! tool, `mcp` adds the MCP server mode. A program which uses the
-//! library needs neither: `default-features = false`.
+//! Cargo features: `cli` (default) builds the command line tool,
+//! `mcp` (not default) adds its MCP server mode. A program which uses
+//! the library needs neither: `default-features = false`.
 //!
 //! The library reports through its results and the `log` crate. It
 //! writes to stdout only on request: [`A2lOptions::verbose`] and
@@ -74,7 +74,8 @@ pub mod value_writer;
 // A session with an XCP server: the steps xcpclient is made of
 mod session;
 pub use session::{
-    A2lInfo, A2lOptions, A2lSource, DefaultEvent, EpkCheck, MeasurementOptions, MeasurementSummary, ParameterInfo, ParameterValue, Session, TargetInfo, parse_dest_addr,
+    A2lInfo, A2lOptions, A2lSource, DEFAULT_MAX_STRUCT_ARRAY, DefaultEvent, EpkCheck, MeasurementOptions, MeasurementSummary, ParameterInfo, ParameterValue, Session, TargetInfo,
+    a2l_file_path, format_rows, format_values, parse_dest_addr,
 };
 
 // The types of other modules a Session method takes or returns
@@ -84,10 +85,3 @@ pub use xcp_client::{A2lConversion, A2lLimits, A2lType, A2lTypeEncoding, A2lValu
 
 // The registry, its types appear in xcp_client
 pub use xcp_registry;
-
-// Capture of warnings and errors of the log, to return them with the result of an operation
-mod log_capture;
-
-/// MCP server mode: xcpclient as a tool server for AI assistants, see docs/MCP.md
-#[cfg(feature = "mcp")]
-pub mod mcp;

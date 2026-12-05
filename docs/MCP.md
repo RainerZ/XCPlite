@@ -211,7 +211,7 @@ In MCP mode the existing options and the config file (`--config xcpclient.toml`)
 
 Logging goes to stderr in both modes, at the level given with `--log-level`. Hosts show or store the stderr of a stdio server (Claude Code: in its MCP log). In stdio mode stdout is redirected to stderr for the whole process, see 8.3.
 
-xcpclient is built with the MCP mode by default (cargo feature `mcp`). `cargo build --no-default-features --features cli` builds it without, the options do not exist then.
+The MCP mode is not in the default features of xcpclient: it is built with the cargo feature `mcp` (`cargo install --path tools/xcpclient --locked --features mcp`). Without it, the options do not exist.
 
 ### 4.2 Architecture
 
@@ -234,11 +234,13 @@ xcpclient is built with the MCP mode by default (cargo feature `mcp`). `cargo bu
 ```
 
 - **MCP layer**: generated mostly by the Rust SDK. One function per tool: parse the arguments, send a command to the session actor, format the reply as text. No XCP knowledge.
-- **Session actor** (`src/session/actor.rs`): a single task which owns the `Session` with the `XcpClient`, the registry and the state. It runs on its own thread with a single threaded tokio runtime, because the futures of the XCP client are not `Send`. It takes one command at a time from a channel. XCP is a strict request and response protocol with one command in flight, the actor enforces this without locks, also when two hosts call tools at the same time. It also owns the timers: the end of a timed measurement, the end of a sample window.
+- **Session actor** (`src/mcp/actor.rs`): a single task which owns the `Session` with the `XcpClient`, the registry and the state. It runs on its own thread with a single threaded tokio runtime, because the futures of the XCP client are not `Send`. It takes one command at a time from a channel. XCP is a strict request and response protocol with one command in flight, the actor enforces this without locks, also when two hosts call tools at the same time. It also owns the timers: the end of a timed measurement, the end of a sample window.
 - **Receive task and writers**: as today. The DAQ packets go from the receive task through the `DaqDecoder` to the writers, without passing the actor. A measurement runs on its own after the start, the actor is free for other commands, for example a parameter write while measuring.
 - **ValueWriter**: a new `DaqWriter` which keeps the last sample of each DAQ list (a copy of the payload, decoded only when asked for) and, for a sample window, statistics of selected signals. This is what `xcp_read` and `xcp_sample` answer from.
 
 The command line stays a second front end on the same session code, see [section 8.2](#82-refactoring-the-session-out-of-mainrs).
+
+The MCP layer, the session actor and the log capture (`src/mcp/`) are modules of the command line tool, not of the library. They use only the public API of the library (`Session`), the library has no MCP dependencies.
 
 ### 4.3 Session state
 
@@ -729,7 +731,7 @@ Step one, without any MCP code and without a change in behavior. **Done**: the c
 
 ```
 src/lib.rs                     exports also session, the writers and a2l_fix. main.rs uses the library, it has no modules of its own
-                               except the test executor
+                               except the test executor and the MCP server mode (src/mcp/)
 src/session/mod.rs             struct Session: owns XcpClient and the state. One method per step:
                                  connect, disconnect, load_a2l_with,
                                  find_parameters, read_parameter, write_parameter, upload_parameters, download_parameters,
@@ -745,7 +747,7 @@ Typed results and a `SessionError` are added in phase 1 where the tools need the
 Step two, the MCP mode. **Phase 1 done:**
 
 ```
-src/session/actor.rs           SessionHandle and the actor task on its own thread: commands over mpsc, replies over oneshot.
+src/mcp/actor.rs               SessionHandle and the actor task on its own thread: commands over mpsc, replies over oneshot.
                                The operations of the tools (status, connect, disconnect, list, read, write), the session state,
                                the check for a lost connection, the text of the results and error messages
 src/mcp/mod.rs                 the rmcp server: tools with descriptions and annotations, argument structs, instructions, run_stdio
@@ -759,7 +761,7 @@ tests/mcp_stdio.rs             integration test, see 8.4
 ```
 src/value_writer/mod.rs        ValueStore and ValueWriter: a DaqWriter which keeps the last sample of each DAQ list (decoded when asked for)
                                and the statistics of a time window for selected signals
-src/session/actor/measure.rs   the measurement operations of the actor: sample, measure start, measure stop, the timers for the end of
+src/mcp/actor/measure.rs       the measurement operations of the actor: sample, measure start, measure stop, the timers for the end of
                                a sample window and of a timed recording, the summaries
 src/session/mod.rs             start_measurement_of (names and additional writers), measurement_progress, abort_measurement
 ```
@@ -767,10 +769,10 @@ src/session/mod.rs             start_measurement_of (names and additional writer
 **Phase 4 done:**
 
 ```
-src/session/actor/files.rs     the file operations of the actor: load A2L, create A2L, save and load parameters
+src/mcp/actor/files.rs         the file operations of the actor: load A2L, create A2L, save and load parameters
 src/session/description.rs     build_description, shared by load_a2l_with and the new create_a2l_file, which writes an A2L file
                                without changing the description of the session. The EPK of an ELF file is compared with the target
-src/log_capture.rs             CaptureLogger: the warnings and errors logged while a tool runs are appended to its result.
+src/mcp/log_capture.rs         CaptureLogger: the warnings and errors logged while a tool runs are appended to its result.
                                Warnings about single variables of an ELF file are counted by reason
 ```
 
@@ -823,7 +825,7 @@ The actor replies with text (`Result<String, String>`), which the MCP layer pass
 
 ## 9. Setup in the hosts
 
-The host starts the `xcpclient` it finds in the path. Install the current build first (`cargo install --path tools/xcpclient --locked`), or give the full path of `tools/xcpclient/target/debug/xcpclient` in the commands below.
+The host starts the `xcpclient` it finds in the path. Install the current build with the MCP mode first (`cargo install --path tools/xcpclient --locked --features mcp`), or build it with `cargo build --features mcp` and give the full path of `tools/xcpclient/target/debug/xcpclient` in the commands below.
 
 ### Claude Code
 
@@ -891,7 +893,7 @@ Phase 1 is implemented with the recommendations of 2, 3, 6, 7 and 8.
 | 2 | Protocol when the user does not say UDP or TCP | (a) UDP. (b) TCP, as the command line today (with a warning). (c) Try TCP, then UDP | (a). The XCPlite examples default to UDP (`OPTION_USE_TCP false`). A wrong guess costs 3 s and gives an error which names the protocol |
 | 3 | After a lost connection | (a) State `disconnected`, reconnect only by `xcp_connect`. (b) Automatic reconnect | (a), see 4.6. With (b) the server fights with CANape for a UDP target |
 | 6 | Result format | (a) Text only. (b) Text and `structuredContent` with an `outputSchema` per tool | (a) for phases 1 and 2. Line oriented text needs fewer tokens than JSON and is what the model reads. (b) is useful when scripts use the MCP server as an automation API, the typed results of 8.2 make it a small addition |
-| 7 | Cargo feature | (a) `mcp` in the default features. (b) Optional, `cargo install --features mcp` | (a). One binary. The cost is more dependencies (rmcp, axum, schemars) and a longer build, noticeable on the Pi |
+| 7 | Cargo feature | (a) `mcp` in the default features. (b) Optional, `cargo install --features mcp` | **Decided: (b).** The default build stays without the MCP dependencies (rmcp, schemars) and builds faster, noticeable on the Pi. The MCP mode needs `--features mcp` |
 | 8 | Value semantics of `xcp_write` | (a) As `--cal` today. (b) Physical values and enum labels, converted with the A2L conversion | (a) in phase 1, check what `--cal` does with a parameter which has factor and offset before deciding (b) |
 
 ### To be discussed

@@ -16,22 +16,17 @@ exclude = ["/tests/mcp", "/.gitignore", "/rustfmt.toml"]
  # more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["cli", "mcp"]
+default = ["cli"]
 # The command line tool xcpclient. A program which uses the library does not need it: default-features = false
 cli = ["dep:clap", "dep:figment", "dep:env_logger"]
-# MCP server mode (--mcp): xcpclient as a tool server for AI assistants, see docs/MCP.md
-mcp = ["dep:rmcp", "dep:schemars", "dep:libc"]
+# MCP server mode of the command line tool (--mcp): xcpclient as a tool server for AI assistants, see docs/MCP.md. Not default: cargo install --features mcp
+mcp = ["cli", "dep:rmcp", "dep:schemars", "dep:libc"]
 
 # The command line tool is only built with the feature cli
 [[bin]]
 name = "xcpclient"
 path = "src/main.rs"
 required-features = ["cli"]
-
-# The example mcp_server is only built with the feature mcp
-[[example]]
-name = "mcp_server"
-required-features = ["mcp"]
 
 [dependencies]
 # std: the log capture installs a boxed logger
@@ -63,11 +58,11 @@ indexmap = "2.14"
 cpp_demangle = "0.5" 
 
 # Registry
-# From crates.io
-# xcp_registry = { version = "0.2", features = ["a2l_reader"] }
+# From crates.io, 0.2.2 for AXIS_PTS and the CURVE and MAP sizes from AXIS_DESCR
+xcp_registry = { version = "0.2.2", features = ["a2l_reader"] }
 # From a local clone of https://github.com/RainerZ/xcp-registry
-# Temporarily, until xcp_registry 0.2.1 (AXIS_PTS, CURVE and MAP sizes from AXIS_DESCR) is released
-xcp_registry = { path = "../../../xcp-registry/xcp_registry", features = ["a2l_reader"] }
+# Temporarily
+# xcp_registry = { path = "../../../xcp-registry/xcp_registry", features = ["a2l_reader"] }
 
 # Session actor: catch a panic of a command
 futures-util = "0.3.34"

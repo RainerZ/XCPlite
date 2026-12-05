@@ -1201,6 +1201,7 @@ void A2lCreateMeasurement_(const char *instance_name, const char *symbol_name, t
     }
 }
 
+// A multi dimensions measurement value is written as CHARACTERISTIC VAL_BLK with MATRIX_DIM and a fixed event
 void A2lCreateMeasurementArray_(const char *instance_name, const char *symbol_name, tA2lTypeId type_id, int x_dim, int y_dim, const void *ptr, const char *unit_or_conversion,
                                 double phys_min, double phys_max, const char *comment) {
     if (gA2lFile != NULL) {

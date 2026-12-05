@@ -38,16 +38,9 @@ mod default_event;
 pub use default_event::DefaultEvent;
 
 mod description;
-pub(crate) use description::a2l_file_path;
+pub use description::a2l_file_path;
 pub use description::{A2lOptions, DEFAULT_MAX_STRUCT_ARRAY};
 
-// The session actor of the MCP server mode
-mod actor;
-#[allow(unused_imports)]
-pub(crate) use actor::{
-    ConnectRequest, CreateA2lRequest, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, ListRequest, LoadA2lRequest, MeasureRequest, READ_NAMES_MAX, SAMPLE_DURATION_DEFAULT_MS,
-    SAMPLE_DURATION_MAX_MS, SAMPLE_NAMES_MAX, SampleRequest, SessionDefaults, SessionHandle, default_file_dir,
-};
 
 //------------------------------------------------------------------------
 // Address of the target
@@ -66,6 +59,47 @@ pub fn parse_dest_addr(dest_addr: &str, default_port: u16) -> crate::Result<Sock
 
     // If both fail, return an error
     Err(format!("Invalid destination address: '{}'. Expected format: 'IP' or 'IP:port'", dest_addr).into())
+}
+
+//------------------------------------------------------------------------
+// Values
+
+/// Number of array elements shown for a value
+const ARRAY_ELEMENTS_SHOWN: usize = 16;
+
+/// The values of an object with unit: "17.5 Volt", "[0 1 2 ...] (16 of 32 elements)"
+pub fn format_values(values: &[A2lValue], unit: &str) -> String {
+    let mut text = if values.len() == 1 {
+        values[0].to_string()
+    } else {
+        let shown: Vec<String> = values.iter().take(ARRAY_ELEMENTS_SHOWN).map(|v| v.to_string()).collect();
+        if values.len() > ARRAY_ELEMENTS_SHOWN {
+            format!("[{} ...] ({} of {} elements)", shown.join(" "), ARRAY_ELEMENTS_SHOWN, values.len())
+        } else {
+            format!("[{}]", shown.join(" "))
+        }
+    };
+    // The unit of an enum is its label list, the value is the label then
+    if !unit.is_empty() && !values.iter().any(|v| v.as_label().is_some()) {
+        text.push(' ');
+        text.push_str(unit);
+    }
+    text
+}
+
+/// The values of a map row by row, x_dim elements per row, without unit: "[0 1 2]", "[3 4 5]", at most 16 rows and 16 elements
+/// per row, "... (16 of 32 rows)" as last line if there are more rows
+pub fn format_rows(values: &[A2lValue], x_dim: usize) -> Vec<String> {
+    let rows: Vec<&[A2lValue]> = values.chunks(x_dim.max(1)).collect();
+    let mut lines: Vec<String> = rows
+        .iter()
+        .take(ARRAY_ELEMENTS_SHOWN)
+        .map(|row| if row.len() == 1 { format!("[{}]", row[0]) } else { format_values(row, "") })
+        .collect();
+    if rows.len() > ARRAY_ELEMENTS_SHOWN {
+        lines.push(format!("... ({} of {} rows)", ARRAY_ELEMENTS_SHOWN, rows.len()));
+    }
+    lines
 }
 
 //------------------------------------------------------------------------
@@ -989,6 +1023,27 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_format_values() {
+        assert_eq!(format_values(&[A2lValue::Float(17.5)], "Volt"), "17.5 Volt");
+        assert_eq!(format_values(&[A2lValue::Label("RUNNING".to_string())], "0:IDLE,1:RUNNING"), "RUNNING");
+        let array: Vec<A2lValue> = (0..32).map(A2lValue::Unsigned).collect();
+        assert_eq!(format_values(&array[..3], ""), "[0 1 2]");
+        assert_eq!(format_values(&array, ""), "[0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 ...] (16 of 32 elements)");
+    }
+
+    #[test]
+    fn test_format_rows() {
+        let map: Vec<A2lValue> = (0..6).map(A2lValue::Unsigned).collect();
+        assert_eq!(format_rows(&map, 3), ["[0 1 2]", "[3 4 5]"]);
+        assert_eq!(format_rows(&map[..2], 1), ["[0]", "[1]"]);
+        let large: Vec<A2lValue> = (0..20 * 32).map(A2lValue::Unsigned).collect();
+        let rows = format_rows(&large, 20);
+        assert_eq!(rows.len(), 17);
+        assert_eq!(rows[1], "[20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 ...] (16 of 20 elements)");
+        assert_eq!(rows[16], "... (16 of 32 rows)");
+    }
 
     // The output files of a measurement which was not started are deleted, a missing file is no error
     #[test]

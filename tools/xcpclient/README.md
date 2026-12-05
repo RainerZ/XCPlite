@@ -55,6 +55,12 @@ cd tools/xcpclient
 cargo install --path . --locked
 ```
 
+With the [MCP server mode](#mcp-server-mode):
+
+```bash
+cargo install --path . --locked --features mcp
+```
+
 ## Test
 
 ```bash
@@ -287,11 +293,12 @@ The target options (`--dest-addr`, `--port`, `--udp`/`--tcp`, `--a2l`, `--elf`, 
 
 The scope of xcpclient is the same in this mode, see [Scope](#scope).
 
+The MCP mode is not in the default features, xcpclient with the MCP mode is built with `cargo install --path . --locked --features mcp`. Without it, the `--mcp` options do not exist.
 
 
 ## Library
 
-xcpclient is also a Rust library for own XCP clients for XCPlite targets: test programs, calibration scripts, converters of measurement data or an own MCP server. A `Session` connects to a target, gets the A2L file (uploaded from the target, loaded from a file or created from an ELF file), reads and writes calibration parameters and measures signals, into MDF, MCAP, CSV or Perfetto files or into an own writer.
+xcpclient is also a Rust library for own XCP clients for XCPlite targets: test programs, calibration scripts or converters of measurement data. A `Session` connects to a target, gets the A2L file (uploaded from the target, loaded from a file or created from an ELF file), reads and writes calibration parameters and measures signals, into MDF, MCAP, CSV or Perfetto files or into an own writer.
 
 The library API is not stable yet and may change with every version. The version number describes the command line tool.
 
@@ -303,7 +310,7 @@ xcpclient = { path = "<XCPlite>/tools/xcpclient", default-features = false }
 tokio = { version = "1", features = ["full"] }
 ```
 
-The cargo features `cli` (the command line tool with clap, figment and env_logger) and `mcp` (the MCP server mode) are on by default. `default-features = false` leaves both out, `features = ["mcp"]` keeps `xcpclient::mcp::run` for an own MCP server.
+The cargo feature `cli` (on by default) builds the command line tool with clap, figment and env_logger, `mcp` (off by default) adds its MCP server mode. The MCP server is part of the command line tool, not of the library. A program which uses the library needs neither: `default-features = false`.
 
 The API documentation is built with `cargo doc --no-deps --open` in `tools/xcpclient`, its first page shows a short program.
 
@@ -316,7 +323,6 @@ The API documentation is built with `cargo doc --no-deps --open` in `tools/xcpcl
 | [a2l_from_elf](examples/a2l_from_elf.rs) | Create an A2L file from an ELF file and list its events, calibration segments, signals and parameters | none |
 | [elf_upload](examples/elf_upload.rs) | Upload the ELF file from the target, create the A2L file from it, then read a parameter and measure a signal | `no_a2l_demo` in the configuration `no_a2l`, on Linux |
 | [perfetto_trace](examples/perfetto_trace.rs) | Measure the spans of all contexts into a trace file and open it in the Perfetto UI in the default browser | `thread_context_demo` |
-| [mcp_server](examples/mcp_server.rs) | An own MCP server which can observe a target, but not change it | any, the server is started by an MCP host |
 
 ```bash
 cd tools/xcpclient

@@ -1,5 +1,5 @@
 //-----------------------------------------------------------------------------
-// Module session::actor::measure
+// Module mcp::actor::measure
 // The measurement operations of the session actor
 //
 //   sample          Measure signals for a time window of some seconds and return statistics. The reply is sent when the window
@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 use log::{debug, error, info, trace, warn};
 
 use super::{ReplyTx, SessionActor, format_age, format_duration, format_significant, format_size, format_values};
-use crate::session::{MeasurementOptions, MeasurementSummary, Session};
-use crate::value_writer::WindowStatistics;
-use crate::xcp_client::A2lValue;
+use xcpclient::{MeasurementOptions, MeasurementSummary, Session};
+use xcpclient::value_writer::WindowStatistics;
+use xcpclient::xcp_client::A2lValue;
 
 /// Limits of a sample window
 pub const SAMPLE_NAMES_MAX: usize = 20;
@@ -339,7 +339,7 @@ impl SessionActor {
             let writer = Box::new(self.values.writer());
             match session.start_measurement_with(list.clone(), &MeasurementOptions::default(), vec![writer]).await {
                 Ok(()) => {}
-                Err(crate::Error::NothingToMeasure) => {
+                Err(xcpclient::Error::NothingToMeasure) => {
                     return Err(format!("None of the signals can be measured.\n{}", skipped.join("\n")).trim_end().to_string());
                 }
                 Err(e) => {
@@ -473,7 +473,7 @@ impl SessionActor {
         let writer = Box::new(self.values.writer());
         match session.start_measurement_with(list, &options, vec![writer]).await {
             Ok(()) => {}
-            Err(crate::Error::NothingToMeasure) => return Err("None of the signals can be measured.".to_string()),
+            Err(xcpclient::Error::NothingToMeasure) => return Err("None of the signals can be measured.".to_string()),
             Err(e) => {
                 let e = e.to_string();
                 if !session.check_connection().await {
