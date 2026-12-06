@@ -252,6 +252,8 @@ pub struct XcpMeasurementInfo {
     pub event_name: Option<String>,
     /// The object is a CHARACTERISTIC or an AXIS_PTS with an event
     pub characteristic: bool,
+    /// The labels of an enum (COMPU_VTAB): raw value and label, None if the object is no enum
+    pub labels: Option<Vec<(i64, String)>>,
 }
 
 /// A registry instance is an array of structs which is not unrolled into basic type instances, because it has more elements than
@@ -456,6 +458,7 @@ impl XcpClient {
             unit: o.get_conversion().unit().to_string(),
             event_name: o.get_a2l_addr().event.and_then(|event| self.event_name(event)),
             characteristic: is_calibration_type(instance),
+            labels: o.get_conversion().enum_labels().map(<[_]>::to_vec),
         })
     }
 

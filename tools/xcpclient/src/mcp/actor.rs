@@ -1152,6 +1152,7 @@ mod tests {
             unit: "Volt".to_string(),
             event_name: Some("SigGen1.clip".to_string()),
             characteristic: false,
+            labels: None,
         };
         assert_eq!(measurement_line(&m), "SigGen1.input  f64  unit Volt  event SigGen1.clip");
         m.dim = [8, 4];
