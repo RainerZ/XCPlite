@@ -18,7 +18,7 @@ RecycleBin.ini
 # Examples .a2l, *.elf and .bin files
 /*.a2l
 *.elf
-/tools/xcpview/
+/tools/xcpkernel/
 !/tools/xcpclient/fixtures/*.elf
 *.bin
 
