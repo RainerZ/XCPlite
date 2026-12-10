@@ -37,8 +37,10 @@
 //! writes to stdout only on request: [`A2lOptions::verbose`] and
 //! [`MeasurementOptions::console`].
 //!
-//! The library API is not stable yet and may change with every
-//! version. The version number describes the command line tool.
+//! The library and the command line tool have one version. Until
+//! xcpclient is published on crates.io, the library API may change with
+//! any version; after that, a breaking change of the library or of the
+//! command line raises the major version.
 
 #![warn(missing_docs)]
 
@@ -81,6 +83,7 @@ pub use session::{
 // The types of other modules a Session method takes or returns
 pub use daq_writer::DaqWriter;
 pub use value_writer::ValueStore;
+pub use xcp_client::set_udp_recv_buffer_size;
 pub use xcp_client::{A2lConversion, A2lLimits, A2lType, A2lTypeEncoding, A2lValue, TransportProtocol, XcpAxis, XcpMeasurementInfo, XcpParameterInfo, XcpTextDecoder};
 
 // The registry, its types appear in xcp_client

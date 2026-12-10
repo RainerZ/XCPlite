@@ -17,6 +17,7 @@
 #include "a2l.hpp"    // for A2l generation application programming interface
 #include "xcplib.hpp" // for application programming interface
 
+#include "main.hpp"    // for OPTION_SIMULATE_WORK
 #include "sig_gen.hpp" // for signal_generator::SignalGenerator
 
 constexpr double kPi = 3.14159265358979323846;
@@ -51,7 +52,7 @@ struct MainloopParametersT {
 // #define OPTION_OBSERVE_STARTUP // Wait for XCP client to observe initialization (needs deterministic span and context creation!)
 
 constexpr const char *OPTION_PROJECT_NAME = "thread_context_demo";
-constexpr const char OPTION_PROJECT_VERSION[] = "V103";
+constexpr const char OPTION_PROJECT_VERSION[] = "V200"; // Don't forget to increase version when something changed
 constexpr bool OPTION_USE_TCP = false;
 constexpr uint8_t OPTION_SERVER_ADDR[] = {0, 0, 0, 0};
 constexpr uint16_t OPTION_SERVER_PORT = 5555;
@@ -160,26 +161,37 @@ int main() {
             // Simplified signal generator C++ class taken from cpp_demo
             // Create 2 instances
             // The parameters are the reference page of the calibration segment, they must outlive the instances (static)
+
             static const signal_generator::SignalParametersT kSignalParameters1 = {
-                .ampl = 60,
-                .phase = 0.0,
-                .offset = -50.0,
-                .period = 1.0,                                          // s
-                .clip_min = -80.0,                                      // Volt
-                .clip_max = +100.0,                                     // Volt
-                .sample_time_us = 25,                                   // us
-                .signal_type = signal_generator::SignalTypeT::TRIANGLE, // Type of the signal
-            };
-            static const signal_generator::SignalParametersT kSignalParameters2 = {
                 .ampl = 50.0,
                 .phase = 0.0,
-                .offset = +50.0,
-                .period = 0.5,                                      // s
-                .clip_min = -80.0,                                  // Volt
-                .clip_max = +100.0,                                 // Volt
-                .sample_time_us = 1000,                             // us
+                .offset = +0.0,
+                .period = 2,        // s
+                .clip_min = -100.0, // Volt
+                .clip_max = +100.0, // Volt
+#ifdef OPTION_SIMULATE_WORK
+                .sample_time_us = 2000, // us
+#else
+                .sample_time_us = 100, // us
+#endif
                 .signal_type = signal_generator::SignalTypeT::SINE, // Type of the signal
             };
+
+            static const signal_generator::SignalParametersT kSignalParameters2 = {
+                .ampl = 20.0,
+                .phase = 0.0,
+                .offset = 0.0,
+                .period = 1.0,     // s
+                .clip_min = -80.0, // Volt
+                .clip_max = +80.0, // Volt
+#ifdef OPTION_SIMULATE_WORK
+                .sample_time_us = 1000, // us
+#else
+                .sample_time_us = 50, // us
+#endif
+                .signal_type = signal_generator::SignalTypeT::GAUSSIAN_NOISE, // Type of the signal
+            };
+
             // SigGen1 queues up to 16 samples, SigGen2 has a single entry queue which always holds the latest sample
             // The instances are created stopped, they are started before the main loop
             signal_generator_1 = std::make_unique<signal_generator::SignalGenerator>("SigGen1", &kSignalParameters1, 16);
@@ -191,7 +203,11 @@ int main() {
         // Main loop calibration parameters
         // The reference page must outlive the calibration segment (static)
         static const MainloopParametersT kMainloopParameters = {
+#ifdef OPTION_SIMULATE_WORK
+            .idle_sleep_us = 5000, // us  (Note: queue size of signal_generator_1 is 16, cycle time 25us)
+#else
             .idle_sleep_us = 100, // us  (Note: queue size of signal_generator_1 is 16, cycle time 25us)
+#endif
         };
         A2lCreateTypedef(MainloopParametersT, "Typedef for MainloopParametersT", //
                          A2L_PARAMETER_COMPONENT(idle_sleep_us, "Main loop sleep time when there are no samples", "us", 0, 100000));
@@ -199,7 +215,7 @@ int main() {
         mainloop_parameters.CreateA2lTypedefInstance("MainloopParametersT", "Main loop parameters");
 
         // Main loop
-        double channel1 = 0, channel2 = 0; // Latest values of signal generator 1+2
+        double channel1 = 0, channel2 = 0, channel_sum, channel_avg = 0; // Latest values of signal generator 1+2
 
         // Instrumentation
         uint32_t next_seq1 = 0, next_seq2 = 0; // Expected sequence number of the next sample
@@ -223,7 +239,7 @@ int main() {
                 DaqSpan(poll_loop);
 
                 bool pending = true;
-                while (pending) {
+                while (pending && running) { // running: a consumer slower than the producers would never leave this loop
                     pending = false;
                     {
                         DaqSpan(get_channel1);
@@ -241,8 +257,8 @@ int main() {
                                            A2L_MEAS_PHYS(latency1, "Sample latency of signal generator 1", "us", 0, 100000),    //
                                            A2L_MEAS(dropped1, "Samples of signal generator 1 dropped before this sample")       //
                             );
+                            SimulateWork(100);
                         }
-                        SimulateWork(100);
                     } // end of span 'get_channel1'
                     {
                         DaqSpan(get_channel2);
@@ -260,23 +276,33 @@ int main() {
                                            A2L_MEAS_PHYS(latency2, "Sample latency of signal generator 2", "us", 0, 100000),    //
                                            A2L_MEAS(dropped2, "Samples of signal generator 2 dropped before this sample")       //
                             );
+                            SimulateWork(100);
                         }
-                        SimulateWork(100);
                     } // end of span 'get_channel2'
                 }
             } // end of span 'poll_loop'
 
-            // Trigger the XCP measurement event mainloop for local variables 'channel1' and 'channel2' in context 'Mainloop' with event 'mainloop'
-            // There is no active span
-            // DaqEventVar will also work, but the value will not be displayed in the Mainloop context track
-            DaqEventCtxVar(mainloop, // context='Mainloop', no span                                                                                       //
-                           A2L_MEAS_PHYS(channel1, "Latest value of signal generator 1", "Volt", -100.0, +100.0), //
-                           A2L_MEAS_PHYS(channel2, "Latest value of signal generator 2", "Volt", -100.0, +100.0)  //
-            );
-
+            // Analyze what we currently have
             {
                 DaqSpan(analyze);
+
+                // Calculate sum and average;
+                channel_sum = channel1 + channel2;
+                channel_avg = channel_sum / 2.0;
                 SimulateWork(1000); // 1ms
+
+                // Trigger the XCP measurement event mainloop for local variables 'channel1' and 'channel2' in context 'Mainloop' with event 'mainloop'
+                // There is no active span
+                // DaqEventVar will also work, but the value will not be displayed in the Mainloop context track
+                DaqEventCtxVar(
+                    mainloop,                                                                // context='Mainloop', no span
+                    A2L_MEAS_PHYS(channel_sum, "Sum of channel1+2", "Volt", -200.0, +200.0), //                                                                                 //
+                    A2L_MEAS_PHYS(channel_avg, "Average of channel1+2", "Volt", -100.0,
+                                  +100.0), //                                                                                 //
+                    A2L_MEAS_PHYS(channel1, "Latest value of signal generator 1", "Volt", -100.0, +100.0), //
+                    A2L_MEAS_PHYS(channel2, "Latest value of signal generator 2", "Volt", -100.0, +100.0)  //
+                );
+
             } // end of span 'analyze'
 
             // Both queues were empty, sleep

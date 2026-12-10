@@ -141,7 +141,7 @@ about 15 s.
 ```bash
 ./test_multi_thread_image.sh           # measure 3 s each
 ./test_multi_thread_image.sh --keep    # keep the temporary directory with the logs and the MDF files
-XCPCLIENT=../tools/xcpclient/target/release/xcpclient ./test_multi_thread_image.sh
+XCPCLIENT=../tools/target/release/xcpclient ./test_multi_thread_image.sh
 ```
 
 Requires a prior `./build.sh examples`, `xcpclient` on `PATH` (or `XCPCLIENT`) and `python3` (standard library only).

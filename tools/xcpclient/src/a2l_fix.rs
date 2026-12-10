@@ -172,7 +172,10 @@ pub fn rewrite_a2l_file(
     // The registry does not read the transport layer from the A2L file, the IF_DATA XCP of the module is only written with it
     match get_eth_transport_layer(&a2l_text).or(tl_params) {
         Some((protocol, addr, port)) => reg.set_xcp_eth_params(protocol, addr, port),
-        None => warn!("A2L file {}: no XCP on Ethernet transport layer found, the IF_DATA XCP of the module is not written", a2l_path.display()),
+        None => warn!(
+            "A2L file {}: no XCP on Ethernet transport layer found, the IF_DATA XCP of the module is not written",
+            a2l_path.display()
+        ),
     }
 
     let backup_path = a2l_path.with_extension("a2l.bak");
@@ -185,7 +188,11 @@ pub fn rewrite_a2l_file(
         chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")
     );
     reg.write_a2l(&a2l_path, &title, &name, "", &name, project_no.as_deref().unwrap_or("XCPLITE__ACSDD"), true)?;
-    info!("A2L file {} rewritten with the event ids and segment numbers of the target, the original is {}", a2l_path.display(), backup_path.display());
+    info!(
+        "A2L file {} rewritten with the event ids and segment numbers of the target, the original is {}",
+        a2l_path.display(),
+        backup_path.display()
+    );
     Ok(())
 }
 
@@ -223,9 +230,11 @@ mod tests {
         let stack = McAddress::new_a2l_with_event(0xFFFE, 0xFF80_FFDA, 2);
         reg.instance_list.push(McInstance::new("stack", dim_type.clone(), support(), stack));
         // Calibration parameter in segment 1, offset 4, calibration segment relative address extension 0 (CASDD)
-        reg.instance_list.push(McInstance::new("cal", dim_type.clone(), support(), McAddress::new_a2l(0x8001_0004, 0)));
+        reg.instance_list
+            .push(McInstance::new("cal", dim_type.clone(), support(), McAddress::new_a2l(0x8001_0004, 0)));
         // Absolute address, unchanged
-        reg.instance_list.push(McInstance::new("abs", dim_type, support(), McAddress::new_a2l_with_event(0xFFFE, 0x8001_0004, 1)));
+        reg.instance_list
+            .push(McInstance::new("abs", dim_type, support(), McAddress::new_a2l_with_event(0xFFFE, 0x8001_0004, 1)));
 
         let event_mapping = HashMap::from([(0xFFFE, 3)]);
         let seg_mapping = HashMap::from([(1, 2)]);

@@ -29,7 +29,7 @@ Selected via `-DXCPLITE_CONFIGURATION=<name>` (default: `default`). Within a con
 
 ### Common commands
 
-`build.sh` wraps CMake: `./build.sh [build_type] [configuration] [target] [options]` (any order; `build_type` = `debug`|`release`|`relwithdebinfo`, default `debug`; `configuration` = `default`|`no_a2l`|`ptp`|`shm`|`rtos`|`raw`; `target` = `lib`|`examples`|`tests`|`tools`|`rust_tools`|`all`, default `examples`; `options` = `clean` `cleanall` `install` `install=<path>` `cargo_install` `tidy` `run`).
+`build.sh` wraps CMake: `./build.sh [build_type] [configuration] [target...] [options]` (any order; `build_type` = `debug`|`release`|`relwithdebinfo`, default `debug`; `configuration` = `default`|`no_a2l`|`ptp`|`shm`|`rtos`|`raw`; `target` = `lib`|`examples`|`tests`|`tools`|`rust_tools`|`xcpclient`|`bintool`|`all`, combinable, default `examples`; Rust tools are built by cargo in `tools/<crate>` (`tools/` is one Cargo workspace: one `Cargo.lock`, binaries in `tools/target/`), Rust tools alone skip CMake and the C library; `options` = `clean` `cleanall` `install` `install=<path>` `cargo_install` `tidy` `run`).
 
 ```bash
 ./build.sh                          # library + examples, default config, debug
@@ -42,6 +42,7 @@ Selected via `-DXCPLITE_CONFIGURATION=<name>` (default: `default`). Within a con
 ./build.sh lib tidy                 # build lib + run clang-tidy
 ./build.sh clean examples           # clean rebuild
 ./build.sh cleanall                 # wipe all build-* dirs
+./build.sh xcpclient cargo_install  # one Rust tool, built and installed to ~/.cargo/bin (no CMake)
 CC=clang CXX=clang++ ./build.sh release all   # explicit compiler selection (respected even on existing build dirs)
 ```
 

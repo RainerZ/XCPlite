@@ -24,6 +24,11 @@ xcpclient library:
 - The functions of xcpclient (connect, A2L upload/create/load, parameter read/write, parameter files, measurement) are now methods of a `Session` struct in a library. The session maintains online/offline and measurement running state. Added various examples how to use the library.
 - New cargo feature `cli` (default on) needed by the command line tool enables the crates it needs (clap, figment, env_logger). 
 - Support for consistent modify groups.
+- MDF files: the DAQ clock at the measurement start (`start_time_ns`, `timestamp_resolution_ns`) in the comment of the HD block, as in the MCAP metadata; golden files (`tests/fixtures/mdf_writer_*.golden`) guard the file layout byte for byte.
+- The receive task calls the new `XcpDaqDecoder::tick` and `DaqWriter::tick` (default: nothing) every 10 ms while DAQ runs, also when no packet arrives.
+- License MIT OR Apache-2.0 (was MIT), as every Rust crate of XCPlite, xcp-lite and xcp-registry: `LICENSE-MIT`, `LICENSE-APACHE`.
+- One version for the library and the command line tool, semver after the publication on crates.io. The package leaves out `fixtures/` and `tests/`; `cargo publish --dry-run` passes.
+- `set_udp_recv_buffer_size`: the receive buffer the UDP socket of the next connect asks for (default 8 MiB). `ValueStore::set_last`: the last sample of a DAQ list set from outside the receive task.
 
 MCP server:
 - New MCP server mode (`--mcp`, `--mcp-read-only`, `--mcp-dir`, cargo feature `mcp`, default off: `cargo install --path . --locked --features mcp`): xcpclient offers its functions as tools to an AI assistant and keeps the XCP connection between the tool calls, see `docs/MCP.md`. The MCP server is part of the command line tool, not of the library.

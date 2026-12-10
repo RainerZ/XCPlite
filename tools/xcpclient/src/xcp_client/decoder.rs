@@ -317,6 +317,10 @@ pub trait XcpDaqDecoder {
     /// Measurement stop
     fn stop(&mut self) {}
 
+    /// Called by the receive task every 10 ms while DAQ runs, also when no packet arrives: for work that must not wait for the
+    /// next packet (hand over data collected for another thread). Default: nothing
+    fn tick(&mut self) {}
+
     /// Set measurement timestamp resolution in ns per raw timestamp tick and DAQ header size (2 (ODTB/DAQB or 4 (ODTB,_,DAQW))
     fn set_daq_properties(&mut self, timestamp_resolution: u64, daq_header_size: u8);
 

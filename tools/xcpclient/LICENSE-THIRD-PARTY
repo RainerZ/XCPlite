@@ -1,5 +1,5 @@
 xcpclient contains code from other projects. Their licenses are listed here.
-xcpclient itself is licensed under the MIT license, see LICENSE.
+xcpclient itself is licensed under MIT OR Apache-2.0, see LICENSE-MIT and LICENSE-APACHE.
 
 
 a2ltool
@@ -8,7 +8,7 @@ a2ltool
 The ELF/DWARF debug information reader in src/elf_reader/debuginfo/
 (mod.rs, dwarf/mod.rs, dwarf/attributes.rs, dwarf/typereader.rs) is taken
 from a2ltool, https://github.com/DanielT/a2ltool, and was modified.
-a2ltool is licensed under MIT OR Apache-2.0, it is used here under the MIT license:
+a2ltool is licensed under MIT OR Apache-2.0, as xcpclient. Its MIT license:
 
 The MIT License (MIT)
 

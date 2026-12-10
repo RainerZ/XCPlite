@@ -2,7 +2,7 @@
 // Waveform signal generator class
 
 /*
-An instance of class SignalGenerator creates various waveforms, such as sine, square, arbitrary
+An instance of class SignalGenerator creates various waveforms, such as sine, square, triangle, sawtooth, or noise
 Depending on calibration parameters ampl, phase, offset and period
 */
 
@@ -60,11 +60,18 @@ double SignalGenerator::Clip(double input) {
 SignalGenerator::SignalGenerator(const char *instance_name, const SignalParametersT *params, size_t queue_size)
     : signal_parameters_(instance_name, params), context_(instance_name), instance_name_(instance_name), queue_(queue_size) {
 
+    // Seed the noise generator from the instance name (FNV-1a), so each instance has its own sequence, the same in every run
+    uint32_t seed = 2166136261u;
+    for (const char *c = instance_name; *c != 0; c++) {
+        seed = (seed ^ static_cast<uint8_t>(*c)) * 16777619u;
+    }
+    rng_.seed(seed);
+
     // Once registration of the A2L TYPEDEF for SignalParametersT
     if (A2lOnce()) {
         A2lTypedefBegin(SignalParametersT, params, "A2L typedef for SignalParametersT");
-        A2lCreateEnumConversion(signal_type_enum, "4 0 \"SINE\" 1 \"SQUARE\" 2 \"TRIANGLE\" 3 \"SAWTOOTH\"");
-        A2lTypedefParameterComponent(signal_type, "Signal type", "conv.signal_type_enum", 0, 3);
+        A2lCreateEnumConversion(signal_type_enum, "6 0 \"SINE\" 1 \"SQUARE\" 2 \"TRIANGLE\" 3 \"SAWTOOTH\" 4 \"UNIFORM_NOISE\" 5 \"GAUSSIAN_NOISE\"");
+        A2lTypedefParameterComponent(signal_type, "Signal type", "conv.signal_type_enum", 0, 5);
         A2lTypedefParameterComponent(ampl, "Amplitude", "Volt", 0, 100);
         A2lTypedefParameterComponent(phase, "Phase", "", 0, k2Pi);
         A2lTypedefParameterComponent(offset, "Offset", "Volt", -100, 100);
@@ -149,7 +156,7 @@ std::optional<SampleT> SignalGenerator::Poll() {
     }
     double polled = sample->value;
 
-    SimulateWork(1000); // 1ms
+    SimulateWork(200); // 200us, a pass of the poll loop in main.cpp must take less time than the signal generators need for a sample
 
     // Link the span 'poll' to the producer span of the instance which calculated the sample, in the context of the caller
     xcp::LinkSpan(sample->link);
@@ -214,11 +221,17 @@ void SignalGenerator::Task() {
                 case SignalTypeT::SAWTOOTH:
                     v = (normalized_time_ - 0.5) * 2.0;
                     break;
+                case SignalTypeT::UNIFORM_NOISE:
+                    v = std::uniform_real_distribution<double>(-1.0, 1.0)(rng_);
+                    break;
+                case SignalTypeT::GAUSSIAN_NOISE:
+                    v = std::normal_distribution<double>(0.0, 1.0 / 3.0)(rng_);
+                    break;
                 default:
                     v = sin((normalized_time_ * k2Pi) + p->phase);
                     break;
                 }
-                SimulateWork(2000); // 2ms
+                SimulateWork(200); // 200us
                 value_ = Clip((p->ampl * v) + p->offset);
             } // End of span 'calc'
 
@@ -229,6 +242,8 @@ void SignalGenerator::Task() {
                 overflows_++;
             }
             uint32_t queue_level = queue_.Count();
+
+            SimulateWork(200); // 200us
 
             // Measurement
             // Trigger a context aware measurement event 'siggen'

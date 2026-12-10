@@ -24,7 +24,7 @@ def _xcpclient():
     """The xcpclient to test: $XCPCLIENT, or the newer of the release and the debug build"""
     if os.environ.get("XCPCLIENT"):
         return os.environ["XCPCLIENT"]
-    builds = [XCPCLIENT_DIR / "target" / build / "xcpclient" for build in ("release", "debug")]
+    builds = [REPO / "tools" / "target" / build / "xcpclient" for build in ("release", "debug")]
     builds = [build for build in builds if build.exists()]
     if not builds:
         sys.exit("xcpclient is not built: run 'cargo build --features mcp' in tools/xcpclient, or set XCPCLIENT")

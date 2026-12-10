@@ -35,7 +35,7 @@ Target "own": the scenario stops and restarts the target, or starts it in a cert
 
 | Variable | Default | |
 |---|---|---|
-| `XCPCLIENT` | The newer of `target/release/xcpclient` and `target/debug/xcpclient` | The xcpclient to test |
+| `XCPCLIENT` | The newer of `tools/target/release/xcpclient` and `tools/target/debug/xcpclient` | The xcpclient to test |
 | `XCP_TARGET` | `build/hello_xcp` | The target to start. The expectations are those of `hello_xcp` |
 | `XCP_MCP_WORK` | A new temporary directory | Working directory of the run, printed at the end |
 

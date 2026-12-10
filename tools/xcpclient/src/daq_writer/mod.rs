@@ -128,6 +128,12 @@ pub trait DaqWriter: Send {
     /// Completes and flushes the output
     fn stop(&mut self, stop_ns: u64) -> io::Result<()>;
 
+    /// Called about every 10 ms while the measurement runs, also when no packet arrives (XcpDaqDecoder::tick), with the decoder
+    /// locked as for write. Default: nothing
+    fn tick(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// The writer handles samples of VLSD DAQ lists, which have a variable size (see XcpDaqList::vlsd_data)
     fn supports_vlsd(&self) -> bool {
         false
@@ -259,6 +265,13 @@ impl XcpDaqDecoder for DaqDecoder {
     fn stop(&mut self) {
         let stop_ns = self.last_timestamp_ns;
         for_each_writer(&mut self.writers, |w| w.stop(stop_ns));
+    }
+
+    // Tick of the receive task
+    fn tick(&mut self) {
+        if self.layout.is_some() {
+            for_each_writer(&mut self.writers, |w| w.tick());
+        }
     }
 
     // DAQ packet

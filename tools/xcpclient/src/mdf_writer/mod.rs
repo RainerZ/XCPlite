@@ -7,9 +7,16 @@
 //
 // File layout (unsorted MDF: all DAQ lists in one data group, the records are told apart by the record id)
 //
-//   ID  HD  FH  MD  TX...  SI  { TX CC CA CN ... CG } per DAQ list  DG  DT [records ...]
+//   ID  HD  MD  FH  MD  TX...  SI  { TX CC CA CN ... CG } per DAQ list  DG  DT [records ...]
+//
+//   The start time of the HD block is the time of the PC (UTC) when the file was created. The time 0 of the records is the DAQ clock
+//   of the target at the measurement start, which has another epoch. It is in the comment of the HD block (MD, XML), together with
+//   the resolution of the DAQ clock, under the names of the MCAP metadata:
+//     <common_properties> <e name="start_time_ns">..</e> <e name="timestamp_resolution_ns">..</e> </common_properties>
+//   A reader needs it to place an absolute DAQ clock value among the signals (link_time of a span link) on the time axis
 //
 //   An array signal is a CN block of its element type with a CA block (fixed size array, CN template), see BlockBuffer::ca_array
+//   A signal of a type MDF has no number for (a float of 2 bytes, an integer of 3) is a byte array
 //
 //   One channel group (CG) per DAQ list, its record id is the DAQ list number
 //   Record:  daq (u16) | time (i64) | payload (XcpDaqList::size bytes)
@@ -99,7 +106,8 @@ impl<W: Write + Seek + Send> MdfWriter<W> {
     }
 
     // Build the metadata blocks and the DT block header
-    fn metadata(&mut self, layout: &DaqLayout, time_ns: u64) -> Vec<u8> {
+    // time_ns is the time of the PC (UTC), start_ns the DAQ clock of the target at the measurement start
+    fn metadata(&mut self, layout: &DaqLayout, time_ns: u64, start_ns: u64) -> Vec<u8> {
         let mut b = BlockBuffer::new();
         let mut texts: HashMap<String, u64> = HashMap::new(); // Units and labels are written once
         let mut tx = |b: &mut BlockBuffer, s: &str| *texts.entry(s.to_string()).or_insert_with(|| b.tx(s));
@@ -112,7 +120,14 @@ impl<W: Write + Seek + Send> MdfWriter<W> {
         ));
         let fh = b.fh(fh_comment, time_ns);
         b.set_link(hd, 1, fh);
-        let hd_comment = b.tx(&format!("XCP measurement of {}", self.ecu_name));
+        // The DAQ clock at the measurement start (time 0 of the records) and its resolution, as in the metadata of the MCAP file
+        // Needed to place absolute DAQ clock values among the signals (the producer timestamp link_time of a span link) on the time axis
+        let hd_comment = b.md(&format!(
+            "<HDcomment>\r\n<TX>XCP measurement of {}</TX>\r\n<common_properties>\r\n<e name=\"start_time_ns\" type=\"integer\" unit=\"ns\">{}</e>\r\n<e name=\"timestamp_resolution_ns\" type=\"integer\" unit=\"ns\">{}</e>\r\n</common_properties>\r\n</HDcomment>\r\n",
+            xml_escape(&self.ecu_name),
+            start_ns,
+            layout.timestamp_resolution_ns
+        ));
         b.set_link(hd, 5, hd_comment);
         let source_name = b.tx(&self.ecu_name);
         let source_path = b.tx("XCP");
@@ -214,6 +229,11 @@ impl<W: Write + Seek + Send> MdfWriter<W> {
     }
 }
 
+// Text as XML character data
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 impl<W: Write + Seek + Send> DaqWriter for MdfWriter<W> {
     fn name(&self) -> &'static str {
         "MDF"
@@ -228,7 +248,7 @@ impl<W: Write + Seek + Send> DaqWriter for MdfWriter<W> {
         self.payload_sizes = layout.daq_lists.iter().map(|d| d.size).collect();
         self.cycle_counts = vec![0; layout.daq_lists.len()];
         self.data_length = 0;
-        let metadata = self.metadata(layout, time_ns);
+        let metadata = self.metadata(layout, time_ns, start_ns);
         self.writer.write_all(&metadata)?;
         self.started = true;
         Ok(())
@@ -312,7 +332,7 @@ mod tests {
 
     fn text(buf: &[u8], pos: u64) -> String {
         let b = block(buf, pos);
-        assert_eq!(b.id, b"TX");
+        assert!(b.id == b"TX" || b.id == b"MD");
         let end = b.data.iter().position(|&c| c == 0).unwrap();
         String::from_utf8(b.data[..end].to_vec()).unwrap()
     }
@@ -406,7 +426,13 @@ mod tests {
         let fh = block(&buf, hd.links[1]);
         assert_eq!(fh.id, b"FH");
         assert_eq!(block(&buf, fh.links[1]).id, b"MD");
-        assert_eq!(text(&buf, hd.links[5]), "XCP measurement of demo");
+        // HD comment: the DAQ clock at the measurement start (tick 1000 of 10 ns) and its resolution
+        assert_eq!(block(&buf, hd.links[5]).id, b"MD");
+        assert_eq!(
+            text(&buf, hd.links[5]),
+            "<HDcomment>\r\n<TX>XCP measurement of demo</TX>\r\n<common_properties>\r\n<e name=\"start_time_ns\" type=\"integer\" unit=\"ns\">10000</e>\r\n<e name=\"timestamp_resolution_ns\" type=\"integer\" unit=\"ns\">10</e>\r\n</common_properties>\r\n</HDcomment>\r\n"
+        );
+        assert_eq!(xml_escape("a<b>&c"), "a&lt;b&gt;&amp;c");
 
         // DG with 2 byte record id
         let dg = block(&buf, hd.links[0]);
@@ -503,6 +529,74 @@ mod tests {
         assert_eq!(u16::from_le_bytes([buf[60], buf[61]]), ID_UNFIN_FLAG_INVAL_CYCLE_COUNT_CG | ID_UNFIN_FLAG_INVAL_LEN_LAST_DT);
     }
 
+    // The files of the tests compared byte for byte with tests/fixtures/mdf_writer_<name>.golden, the PC times of HD and FH zeroed.
+    // XCPCLIENT_BLESS_GOLDEN=1 writes them instead. They contain the version of xcpclient: bless again after a version change
+    fn golden(name: &str, mut buf: Vec<u8>) {
+        let hd = block(&buf, 64);
+        let fh_pos = hd.links[1] as usize;
+        buf[64 + 24 + 6 * 8..64 + 24 + 7 * 8].fill(0);
+        buf[fh_pos + 24 + 2 * 8..fh_pos + 24 + 3 * 8].fill(0);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/mdf_writer_{name}.golden"));
+        if std::env::var_os("XCPCLIENT_BLESS_GOLDEN").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &buf).unwrap();
+        } else {
+            let expected = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(buf == expected, "{name}: differs from {}", path.display());
+        }
+    }
+
+    // Every data type the writer maps, shared texts (a unit equal to a label), a signal larger than 8 bytes (byte array)
+    fn types_layout() -> DaqLayout {
+        let mut bytes = entry("bytes", 3, A2lTypeEncoding::Unsigned, 30, A2lConversion::default());
+        bytes.dim = [1, 1];
+        DaqLayout::new(
+            2,
+            1000,
+            vec![XcpDaqList {
+                event_id: 3,
+                event_name: Some("types".to_string()),
+                entries: vec![
+                    entry("i8", 1, A2lTypeEncoding::Signed, 0, A2lConversion::new(None, None, r#"0 "V" 1 "W""#)),
+                    entry("i16", 2, A2lTypeEncoding::Signed, 2, A2lConversion::new(Some(0.5), None, "V")),
+                    entry("i32", 4, A2lTypeEncoding::Signed, 4, A2lConversion::new(None, Some(3.0), "V")),
+                    entry("i64", 8, A2lTypeEncoding::Signed, 8, A2lConversion::default()),
+                    entry("u64", 8, A2lTypeEncoding::Unsigned, 16, A2lConversion::default()),
+                    entry("f64", 8, A2lTypeEncoding::Float, 24, A2lConversion::new(Some(-1.0), Some(0.25), "W")),
+                    bytes,
+                    entry("f16", 2, A2lTypeEncoding::Float, 34, A2lConversion::default()),
+                ],
+                odt_sizes: Vec::new(),
+                vlsd: None,
+                size: 36,
+            }],
+        )
+    }
+
+    #[test]
+    fn test_mdf_writer_golden() {
+        golden("basic", measure(true));
+        golden("unfinalized", measure(false));
+
+        let layout = types_layout();
+        let mut w = MdfWriter::new(Cursor::new(Vec::new())).with_ecu_name("a<b>&c");
+        w.start(&layout, 123_456).unwrap();
+        let payload: Vec<u8> = (0..36).collect();
+        let packet: Vec<u8> = [0u8, 0].into_iter().chain(200u32.to_le_bytes()).chain(payload.iter().copied()).collect();
+        let sample = DaqSample {
+            daq: 0,
+            daq_list: &layout.daq_lists[0],
+            lost: 0,
+            timestamp: 200,
+            time_ns: 200_000,
+            packet: &packet,
+            data: &packet[6..],
+        };
+        w.write(&sample).unwrap();
+        w.stop(200_000).unwrap();
+        golden("types", w.into_inner().into_inner());
+    }
+
     // Array channels: CN of the element type with a CA block, dimensions row oriented (a C array [y][x] is [y_dim, x_dim])
     #[test]
     fn test_mdf_writer_array() {
@@ -527,6 +621,7 @@ mod tests {
         w.stop(0).unwrap();
         w.writer.flush().unwrap();
         let buf = w.into_inner().into_inner();
+        golden("array", buf.clone());
 
         let hd = block(&buf, 64);
         let dg = block(&buf, hd.links[0]);

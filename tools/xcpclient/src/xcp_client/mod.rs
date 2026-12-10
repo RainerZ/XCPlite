@@ -39,6 +39,7 @@ pub use daq::XcpMeasurementInfo;
 use daq::{is_calibration_type, is_characteristic, is_struct_array};
 mod protocol;
 mod transport;
+pub use transport::set_udp_recv_buffer_size;
 
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // XCP Parameters

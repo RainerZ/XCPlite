@@ -31,8 +31,8 @@ use crate::mcap_writer::McapWriter;
 use crate::mdf_writer::MdfWriter;
 use crate::perfetto_writer::{self, PerfettoWriter, TraceAuto};
 use crate::value_writer::ValueStore;
-use crate::xcp_client::*;
 use crate::xcp_client::xcp::{ERROR_LIMIT, XcpError};
+use crate::xcp_client::*;
 
 mod default_event;
 pub use default_event::DefaultEvent;
@@ -40,7 +40,6 @@ pub use default_event::DefaultEvent;
 mod description;
 pub use description::a2l_file_path;
 pub use description::{A2lOptions, DEFAULT_MAX_STRUCT_ARRAY};
-
 
 //------------------------------------------------------------------------
 // Address of the target
@@ -725,10 +724,7 @@ impl Session {
             A2lValue::Label(_) => unreachable!("to_raw returns numbers"),
         };
         result.map_err(|e| match e.downcast_ref::<XcpError>() {
-            Some(x) if x.get_error_code() == ERROR_LIMIT => format!(
-                "Failed to set value for '{}': {} is outside the limits {} .. {}",
-                name, value, limits.lower, limits.upper
-            ),
+            Some(x) if x.get_error_code() == ERROR_LIMIT => format!("Failed to set value for '{}': {} is outside the limits {} .. {}", name, value, limits.lower, limits.upper),
             _ => format!("Failed to set value for '{}': {}", name, e),
         })?;
 
@@ -800,10 +796,7 @@ impl Session {
 
     // The address extension, and the address and bytes of each element of a write, every element checked
     fn element_writes(&self, name: &str, elements: &[(usize, f64)]) -> crate::Result<(u8, Vec<(u32, Vec<u8>)>)> {
-        let info = self
-            .xcp_client
-            .parameter_info(name)
-            .ok_or_else(|| format!("Calibration parameter '{}' not found", name))?;
+        let info = self.xcp_client.parameter_info(name).ok_or_else(|| format!("Calibration parameter '{}' not found", name))?;
         let Some(limits) = info.limits else {
             return Err(format!("'{}' is not a basic type value, it can not be written", name).into());
         };

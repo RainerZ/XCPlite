@@ -389,8 +389,7 @@ impl XcpClient {
         // in a later segment cannot leave earlier segments already downloaded.
         let mut downloads = Vec::new();
         for segment in &self.registry()?.cal_seg_list {
-            let (seg_index, seg_name, seg_length, addr_ext, addr) =
-                (segment.get_index(), segment.get_name(), segment.size, segment.addr_ext, segment.addr);
+            let (seg_index, seg_name, seg_length, addr_ext, addr) = (segment.get_index(), segment.get_name(), segment.size, segment.addr_ext, segment.addr);
             if seg_length == 0 {
                 continue;
             }
@@ -415,7 +414,11 @@ impl XcpClient {
             }
             // Disjoint ranges contain `seg_length` bytes only if no bytes are missing.
             if data.len() != seg_length as usize {
-                return Err(format!("Incomplete HEX data for segment {seg_name} at 0x{addr:08X}: expected {seg_length} bytes, got {}", data.len()).into());
+                return Err(format!(
+                    "Incomplete HEX data for segment {seg_name} at 0x{addr:08X}: expected {seg_length} bytes, got {}",
+                    data.len()
+                )
+                .into());
             }
             downloads.push((seg_index, seg_name, addr_ext, addr, data));
         }
@@ -645,7 +648,8 @@ mod tests {
     async fn load_hex_fixture(fixture: &HexFixture, segments: &[(u32, u32)]) -> (Result<(), Box<dyn Error>>, Vec<Vec<u8>>) {
         let mut registry = Registry::new();
         for (index, &(address, size)) in segments.iter().enumerate() {
-            registry.cal_seg_list
+            registry
+                .cal_seg_list
                 .add_cal_seg_by_addr(format!("segment{index}"), Some(index as u8), 0, address, size)
                 .unwrap();
         }
@@ -774,7 +778,12 @@ mod tests {
     #[tokio::test]
     async fn load_hex_out_of_order_records_are_assembled_by_address() {
         let data: Vec<u8> = (0..48).collect();
-        let fixture = HexFixture::new(&[hex_record(0x1020, &data[32..]), hex_record(0x1000, &data[..16]), hex_record(0x1010, &data[16..32]), ihex::Record::EndOfFile]);
+        let fixture = HexFixture::new(&[
+            hex_record(0x1020, &data[32..]),
+            hex_record(0x1000, &data[..16]),
+            hex_record(0x1010, &data[16..32]),
+            ihex::Record::EndOfFile,
+        ]);
         let (result, commands) = load_hex_fixture(&fixture, &[(0x1000, 48)]).await;
         result.unwrap();
         assert_eq!(downloaded_hex_data(&commands), expected_hex_data(0x1000, &data));
@@ -785,10 +794,7 @@ mod tests {
         let complete = hex_record(0x1000, &[1, 2, 3, 4]);
         let overlap = hex_record(0x1002, &[3, 4]);
         // Identical bytes are harmless regardless of record order.
-        for records in [
-            [complete.clone(), overlap.clone(), ihex::Record::EndOfFile],
-            [overlap, complete, ihex::Record::EndOfFile],
-        ] {
+        for records in [[complete.clone(), overlap.clone(), ihex::Record::EndOfFile], [overlap, complete, ihex::Record::EndOfFile]] {
             let fixture = HexFixture::new(&records);
             let (result, commands) = load_hex_fixture(&fixture, &[(0x1000, 4)]).await;
             result.unwrap();
@@ -802,10 +808,7 @@ mod tests {
         let conflict = hex_record(0x1002, &[0xEE, 4]);
         // A conflicting byte must fail before any writes, not depend on which
         // record happens to occur last in the file.
-        for records in [
-            [complete.clone(), conflict.clone(), ihex::Record::EndOfFile],
-            [conflict, complete, ihex::Record::EndOfFile],
-        ] {
+        for records in [[complete.clone(), conflict.clone(), ihex::Record::EndOfFile], [conflict, complete, ihex::Record::EndOfFile]] {
             let fixture = HexFixture::new(&records);
             let (result, commands) = load_hex_fixture(&fixture, &[(0x1000, 4)]).await;
             let error = result.expect_err("conflicting HEX data reported success");

@@ -22,7 +22,16 @@ use super::*;
 // The system default is small (Linux net.core.rmem_default 208 KB, macOS net.inet.udp.recvspace 768 KB), a full buffer drops whole datagrams
 // With MTU 8000 a datagram carries up to about 400 DAQ packets, 8 MB buffer about 100 ms of data at 80 MB/s
 const UDP_RECV_BUFFER_SIZE: usize = 8 * 1024 * 1024;
+static UDP_RECV_BUFFER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(UDP_RECV_BUFFER_SIZE);
+
+/// The receive buffer the UDP socket of the next connect asks for, in bytes (default 8 MiB, at least 256 KiB)
+pub fn set_udp_recv_buffer_size(bytes: usize) {
+    UDP_RECV_BUFFER.store(bytes.max(UDP_RECV_BUFFER_SIZE_MIN), std::sync::atomic::Ordering::Relaxed);
+}
 const UDP_RECV_BUFFER_SIZE_MIN: usize = 256 * 1024;
+
+// While DAQ runs, the receive task calls the DAQ decoder's tick this often, also when no packet arrives (XcpDaqDecoder::tick)
+const DAQ_TICK: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Minimum length of the positive response to a command, as far as the client reads the response without checking its length
 fn min_response_len(cmd_bytes: &[u8]) -> usize {
@@ -37,13 +46,14 @@ fn min_response_len(cmd_bytes: &[u8]) -> usize {
     }
 }
 
-// Set the largest possible receive buffer size of the UDP socket, up to UDP_RECV_BUFFER_SIZE
+// Set the largest possible receive buffer size of the UDP socket, up to UDP_RECV_BUFFER (set_udp_recv_buffer_size)
 // macOS rejects sizes above kern.ipc.maxsockbuf, so the size is halved until it is accepted
 // Linux silently limits it to net.core.rmem_max and reports twice the effective size
-fn set_udp_recv_buffer_size(socket: &UdpSocket) {
+fn set_socket_recv_buffer(socket: &UdpSocket) {
+    let requested = UDP_RECV_BUFFER.load(std::sync::atomic::Ordering::Relaxed);
     let sock = socket2::SockRef::from(socket);
     let default_size = sock.recv_buffer_size().unwrap_or(0);
-    let mut size = UDP_RECV_BUFFER_SIZE;
+    let mut size = requested;
     while size >= UDP_RECV_BUFFER_SIZE_MIN {
         if sock.set_recv_buffer_size(size).is_ok() {
             break;
@@ -51,14 +61,14 @@ fn set_udp_recv_buffer_size(socket: &UdpSocket) {
         size /= 2;
     }
     let actual_size = sock.recv_buffer_size().unwrap_or(0);
-    if actual_size < UDP_RECV_BUFFER_SIZE {
+    if actual_size < requested {
         let limit = if cfg!(target_os = "linux") { " (limited by net.core.rmem_max)" } else { "" };
         warn!(
             "UDP receive buffer size set to {} KB{} (default {} KB, requested {} KB), DAQ packets may be lost at high data rates",
             actual_size / 1024,
             limit,
             default_size / 1024,
-            UDP_RECV_BUFFER_SIZE / 1024
+            requested / 1024
         );
     } else {
         info!("UDP receive buffer size set to {} KB (default {} KB)", actual_size / 1024, default_size / 1024);
@@ -133,9 +143,17 @@ impl XcpClient {
 
         let mut buf: [u8; 8000] = [0; 8000];
         let mut task_control: Option<XcpTaskControl> = None;
+        let mut ticker = tokio::time::interval(DAQ_TICK);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
+            let daq_running = task_control.as_ref().is_some_and(|c| c.running);
             select! {
+
+                // The tick of the DAQ decoder, while DAQ runs
+                _ = ticker.tick(), if daq_running => {
+                    decode_daq.lock().tick();
+                }
 
                 // Handle the data from rx_daq_decoder
                 res = rx_daq_decoder.recv() => {
@@ -349,7 +367,7 @@ impl XcpClient {
         } else {
             // Create UDP socket
             let udp_socket = UdpSocket::bind(self.bind_addr).await?;
-            set_udp_recv_buffer_size(&udp_socket);
+            set_socket_recv_buffer(&udp_socket);
             XcpSocket::Udp(Arc::new(udp_socket))
         };
         self.socket = Some(socket);

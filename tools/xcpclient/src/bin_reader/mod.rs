@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 pub mod bin_format;
+use bin_format::read_context_list;
 use bin_format::{BIN_SIGNATURE, BIN_VERSION};
 use bin_format::{BinHeader, CalSegDescriptor, ContextDescriptor, EventDescriptor};
-use bin_format::read_context_list;
 
 #[derive(Error, Debug)]
 pub enum Bin2HexError {

@@ -9,6 +9,10 @@ The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG
 
 - xcpclient 4.3.0, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
 - Experimental VLSD DAQ lists, non-standard XCP extension, see [docs/VLSD.md](docs/VLSD.md). Driver version 0x25 in `GET_COMM_MODE_INFO` signals VLSD support. 
+- `tools/` is one Cargo workspace (`xcpclient`, `bintool`): one `tools/Cargo.lock`, binaries in `tools/target/<debug|release>/`. bintool on edition 2024 and thiserror 2.
+- The Rust tools `xcpclient` and `bintool` are licensed under MIT OR Apache-2.0 (was MIT), with `LICENSE-MIT` and `LICENSE-APACHE` in their folders; the C/C++ library and tools stay MIT.
+- `build.sh`: the Rust tools can be built and installed one by one, targets `xcpclient`, `bintool` (e.g. `./build.sh xcpclient cargo_install`); `rust_tools` selects both. `build.sh` runs cargo itself; with Rust tools only, CMake and the C library are skipped.
+- `thread_context_demo`: signal types `UNIFORM_NOISE` (in [-1, +1]) and `GAUSSIAN_NOISE` (standard deviation 1/3), scaled by `ampl` plus `offset`; the noise generator of each signal generator is seeded from its instance name, the same sequence in every run.
 
 
 ## [V2.4.3]

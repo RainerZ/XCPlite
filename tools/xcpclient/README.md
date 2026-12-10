@@ -184,6 +184,43 @@ xcpclient --udp --mea '.*' --time 5 --mdf measurement.mf4
 
 The payload of the DAQ packets is stored as received, without decoding, the MDF metadata describes its binary layout. Each DAQ list is a channel group with the event name as acquisition name and the ECU name as source. A record is the DAQ list number (2 byte record id), the timestamp (64 bit, ticks since the measurement start, the master channel `time` in s) and the payload of the DAQ packet. The signals are raw values with their conversion: factor and offset as linear conversion, enums as value to text conversion, and the unit.
 
+The start time of the file (HD block) is the time of the PC. The time 0 of the records is the DAQ clock of the target at the measurement start, which has its own epoch. This value and the resolution of the DAQ clock are in the comment of the HD block, as `start_time_ns` and `timestamp_resolution_ns` in its `<common_properties>`, the same names and values as in the metadata of the MCAP file. A tool needs them to place an absolute DAQ clock value among the signals, such as `<context>.link_time` of a span link, on the time axis.
+
+### The DAQ clock of the target and the MDF file
+
+The timestamps of a measurement come from the DAQ clock of the target. XCPlite has two clocks to choose from, in `src/xcplib_cfg.h` (see [docs/xcplib_cfg.md](../../docs/xcplib_cfg.md)). An application may also provide its own clock with `ApplXcpRegisterGetClockCallback`, as the `ptp` configuration does.
+
+| | `OPTION_CLOCK_EPOCH_ARB` (default) | `OPTION_CLOCK_EPOCH_PTP` |
+|---|---|---|
+| Clock | `CLOCK_MONOTONIC_RAW` (`CLOCK_MONOTONIC` on QNX) | `CLOCK_REALTIME` |
+| Value | Time since an arbitrary point, on Linux and macOS the system start | Time since 1.1.1970 |
+| Adjusted by the operating system | Never. It always runs forward at the rate of the oscillator | Yes, by NTP, PTP or a user who sets the time. It may run slower or faster and may jump, also backwards |
+| Comparable between targets | No | Yes, as far as their clocks are synchronized |
+
+`OPTION_CLOCK_EPOCH_ARB` is the default because its clock is monotonic: the timestamps of a thread never decline and a time difference is not distorted by an adjustment. Speed is not a reason for either of them, a clock read costs the same with both:
+
+| | `CLOCK_MONOTONIC_RAW` | `CLOCK_REALTIME` |
+|---|---|---|
+| macOS 26, Apple silicon | 14 ns | 13 ns |
+| Linux 6.12, Raspberry Pi 5 (aarch64) | 35 ns | 33 ns |
+
+Measured with 20 million calls of `clock_gettime` in a loop. Not measured on x86.
+
+What is the same in the MDF file with both clocks:
+
+- The start time of the file (HD block) is the time of the PC at the measurement start, not a time of the target.
+- The time of a record is the DAQ clock relative to the measurement start, so the time axis starts at 0.
+- `start_time_ns` in the comment of the HD block is the DAQ clock of the target at the measurement start. An absolute DAQ clock value among the signals is placed on the time axis by subtracting it.
+
+What differs:
+
+| | `OPTION_CLOCK_EPOCH_ARB` | `OPTION_CLOCK_EPOCH_PTP` |
+|---|---|---|
+| `start_time_ns` | Time since the system start of the target. It is not a date, the date of the measurement is only the start time of the file, taken from the PC | Date and time of the measurement start as the target knows it. It differs from the start time of the file by the offset between the clocks of the target and the PC |
+| Time axis | Even, a difference of two timestamps is the elapsed time | Follows the adjustments of the clock: when the clock of the target is set or stepped during the measurement, the time axis has a jump, and records may be in declining order. The 32 bit timestamps of the DAQ packets are extended to 64 bit relative to the newest timestamp, a jump of more than 2.1 s is not followed correctly |
+| Two files of different targets | Have no common time base, they can only be aligned by the start times of the files (PC time) | Can be aligned by `start_time_ns` plus the record time, as exactly as the clocks of the targets are synchronized |
+| Absolute DAQ clock values among the signals (`<context>.link_time`) | Below 2^53 ns for 104 days after the system start, so exact as 64 bit float | About 1.8e18 ns, above 2^53: a tool which reads them as 64 bit float loses about 256 ns, read them as 64 bit integer |
+
 The file is unsorted (all channel groups in one data group), MDF tools sort it when they open it. It is finalized when the measurement stops. If xcpclient is terminated without stopping the measurement, the file stays unfinalized (`UnFinMF`), MDF tools can repair it.
 
 Tested with CANape, vSignalyzer and asammdf.  
@@ -300,7 +337,7 @@ The MCP mode is not in the default features, xcpclient with the MCP mode is buil
 
 xcpclient is also a Rust library for own XCP clients for XCPlite targets: test programs, calibration scripts or converters of measurement data. A `Session` connects to a target, gets the A2L file (uploaded from the target, loaded from a file or created from an ELF file), reads and writes calibration parameters and measures signals, into MDF, MCAP, CSV or Perfetto files or into an own writer.
 
-The library API is not stable yet and may change with every version. The version number describes the command line tool.
+The library and the command line tool have one version. Until xcpclient is published on crates.io, the library API may change with any version; after that, a breaking change of the library or of the command line raises the major version.
 
 A program may use the library from the XCPlite repository. The methods of a `Session` are `async`, the program needs a tokio runtime:
 
@@ -335,26 +372,6 @@ cargo run --example elf_upload 192.168.0.206
 ```
 
 The comment at the top of each example describes its arguments and the target it fits.
-
-#### Live visualization with Rerun
-
-[rerun_live](examples/rerun_live/src/main.rs) is a writer which sends the physical values of the measured signals to the [Rerun](https://rerun.io) viewer while the measurement runs. Each signal is an entity `<event>/<signal>` on the timeline `daq_time` (DAQ timestamp relative to the measurement start), an array is one entity with a series per element. The values are sent every 100 ms (`--interval`).
-
-It is a standalone crate with its own `Cargo.toml` and `Cargo.lock`, not built with xcpclient: the rerun SDK adds about 200 crates and needs Rust 1.98. The viewer must have the same version as the rerun crate (0.43.2) and be in the `PATH`, the example starts it or uses a running one.
-
-```bash
-pip install rerun-sdk==0.43.2      # the viewer, or: cargo install rerun-cli --version 0.43.2 --locked
-export PATH="$HOME/.venvs/rerun/bin:$PATH" # the viwer needs rerun in path
-
-cd tools/xcpclient/examples/rerun_live
-cargo run --release -- 127.0.0.1 --mea '.*'          # until Ctrl+C
-cargo run --release -- --tcp --time 10 --save run.rrd # to a file, open it with: rerun run.rrd
-```
-
-The viewer keeps about 32 bytes per sample and signal, select the signals of interest with `--mea` when an event has hundreds. The viewer collects anonymous usage data by default, `rerun analytics disable` switches it off.  
-Tested with Rerun 0.43.2 on macOS and `hello_xcp`, `c_demo` and `struct_demo` (405 signals).
-
-
 
 
 ## Notes
@@ -423,12 +440,3 @@ Add `net.core.rmem_max=8388608` to `/etc/sysctl.conf` to keep it after a reboot.
 ### DAQ memory
 
 The number of signals which can be measured at the same time is limited by the DAQ memory of the XCP server. XCPlite needs 6 bytes per ODT entry and 20 bytes per DAQ list of `OPTION_DAQ_MEM_SIZE` (default 12288 bytes, about 2000 signals when no signals can be merged). The server rejects a larger measurement with a memory overflow error. xcpclient uses at most 1024 DAQ lists.
-
-
-
-
-
-## Open points
-
-- `--list-mea` without a connection to a target (`--offline`, A2L file created from an ELF file) marks every array with `array larger than one DAQ list can not be measured`, also a small one. The size limit comes from the connected target and is not known then. `Session::describe_measurement` of the library returns the same text.
-- The ELF reader logs items which it skips at level error (`No EPK in ELF file ..., segment 'epk' skipped`, `Failed to register variable ...`), although xcpclient goes on and ends with exit status 0. These should be warnings, an error is what ends xcpclient.

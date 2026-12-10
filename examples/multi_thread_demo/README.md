@@ -31,7 +31,7 @@ inspired by the Mandelbrot example in the book "Programming Rust" by Jim Blandy 
 The example work renders images of the Mandelbrot set. The area is defined by in calibration segment `mandelbrot`: the demo starts
 with the area of `mandelbrot.x`, `mandelbrot.y` and `mandelbrot.width` and continuously zooms into the center. The file
 `mandelbrot.png` is written for the first image. Each image is compressed to JPEG (800 x 600) and streamed as Motion JPEG video by
-an HTTP server on port 8080.
+an HTTP server on port 8081.
 
 The uncompressed image (`pixels`, 1.92 MB) and the compressed image (`jpeg`, a buffer of 256 KB) can be measured with XCP. The compressed image can be measured with the OPTION_MTU 8000 only. The default settings in `src/xcplib_cfg.h` (OPTION_MTU 1500 and about 7 KB DAQ memory) are not sufficient. The uncompressed image needs about 50 KB DAQ memory. Both need the maximum DTO size set in the current default configuration (`XCPTL_MAX_DTO_SIZE = (XCPTL_MAX_SEGMENT_SIZE - 8)` ). An array has to fit into one DAQ list of at most 251 ODTs, with `XCPTL_MAX_DTO_SIZE` 1024 this is 256016 bytes.
 
@@ -92,12 +92,12 @@ xcpclient --udp --upload-a2l --cal mandelbrot.width 0.02
 
 ### Watch the Mandelbrot video in the browser
 
-The demo streams each image as MJPEG video over HTTP, without XCP: open `http://localhost:8080` (or the IP address of the host) in a
+The demo streams each image as MJPEG video over HTTP, without XCP: open `http://localhost:8081` (or the IP address of the host) in a
 browser to watch the zoom animation. The video has half the resolution (800 x 600, the mean color of each 2 x 2 pixel block, JPEG
 quality 75). An encoder thread encodes each image, also without a browser connected, and triggers the XCP event `jpeg`, which
 measures the JPEG image. The HTTP server sends the newest JPEG image, images are dropped when encoding or the browser is slower than
 rendering. One browser at a time, a new connection is served when the previous one is closed.
-`http://localhost:8080/stream` is the MJPEG stream itself. Configured with `OPTION_HTTP_PORT` in `work.c` (0 disables the server).
+`http://localhost:8081/stream` is the MJPEG stream itself. Configured with `OPTION_HTTP_PORT` in `work.c` (0 disables the server).
 
 Start the demo and watch the video:
 
@@ -108,13 +108,14 @@ Start the demo and watch the video:
    ./build/multi_thread_demo
    ```
 
-   The console shows `MJPEG stream 800x600 on http://localhost:8080` and one line for each image.
+   The console shows `MJPEG stream 800x600 on http://localhost:8081` and one line for each image.
 
-2. Open `http://localhost:8080` in a browser. It shows the zoom animation: the zoom into the center (`mandelbrot.x`,
+2. Open `http://localhost:8081` in a browser. It shows the zoom animation: the zoom into the center (`mandelbrot.x`,
    `mandelbrot.y`) by the factor `mandelbrot.zoom` per image, about 10 % per second at 18 images per second. After
    `mandelbrot.images` images (1730) it starts again at `mandelbrot.width`. The console line of each image shows its number in
-   the zoom sequence, `Image 1731 (zoom 1): ...`.
-   On another computer use the IP address of the host running the demo, for example `http://192.168.0.206:8080`.
+   the zoom sequence, `Image 1731 (zoom 1): ...`. A new center (`mandelbrot.x`, `mandelbrot.y`) starts the zoom again at the
+   complete set (width 3.0) and zooms into it, a new `mandelbrot.width` starts it at that width.
+   On another computer use the IP address of the host running the demo, for example `http://192.168.0.206:8081`.
 
 3. Change the animation while it runs, with xcpclient or CANape (calibration window), for example zoom faster, zoom out, a
    shorter sequence, or another area. The parameters stay set in the demo, xcpclient may be closed:
@@ -223,11 +224,11 @@ The console shows one line for each image: in continuous mode the number of the 
 | `auto_restart` | true | Ask the work for a new batch cyclically while no batch is running, the work decides if there is something to do |
 | `poll_us` | 1000 | Worker poll interval when there is nothing to do |
 | `cycle_us` | 10000 | Main loop cycle time |
-| `mandelbrot.x` | -0.8015 | Center of the area to render, real part |
-| `mandelbrot.y` | 0.1561 | Center of the area to render, imaginary part |
+| `mandelbrot.x` | -0.8015 | Center of the area to render, real part. In continuous mode a change restarts the zoom at the complete set (width 3.0): at a small width a step of the center would show only the inside of the set, which is black |
+| `mandelbrot.y` | 0.1561 | Center of the area to render, imaginary part, as `mandelbrot.x` |
 | `mandelbrot.width` | 0.0055 | Width of the area to render, the height follows from the aspect ratio (-0.5, 0.0, 3.0 shows the complete set) |
 | `mandelbrot.zoom` | 0.99416 | Zoom factor per image in continuous mode, the width is multiplied by it for each image (0.99416 = 0.9^(1/18), about 10 % per second at 18 images per second, 1 = no zoom, > 1 zooms out). The sequence of images does not depend on the frame rate |
-| `mandelbrot.images` | 1730 | Images of a zoom sequence in continuous mode, then the zoom restarts at `mandelbrot.width` (1730 images zoom to a width of about 2e-7). The zoom also restarts when the area is changed or the width gets smaller than 1e-10 (double precision), 0 = restart at this limit only |
+| `mandelbrot.images` | 1730 | Images of a zoom sequence in continuous mode, then the zoom restarts at `mandelbrot.width`, or at the complete set after a change of the center (1730 images zoom to a width of about 2e-7). The zoom also restarts when the area is changed or the width gets smaller than 1e-10 (double precision), 0 = restart at this limit only |
 | `mandelbrot.continuous` | true | Render a new image in every batch (with `params.auto_restart`), also when the area was not changed, zooming with `mandelbrot.zoom`. The PNG file is written for the first image only |
 
 ### Measurements

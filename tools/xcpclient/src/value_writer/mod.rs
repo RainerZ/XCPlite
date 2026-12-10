@@ -191,6 +191,31 @@ impl ValueStore {
         store.last.iter().flatten().map(|sample| sample.received.elapsed()).min()
     }
 
+    /// Set the last sample of a DAQ list from outside the receive task (for a program that has the records itself, its
+    /// ValueWriter only gets start and stop): the payload of the record, no statistics window
+    pub fn set_last(&self, daq: usize, payload: &[u8]) {
+        let mut store = self.0.lock();
+        if !store.running {
+            return;
+        }
+        let Some(last) = store.last.get_mut(daq) else {
+            return;
+        };
+        match last {
+            Some(last) => {
+                last.data.clear();
+                last.data.extend_from_slice(payload);
+                last.received = Instant::now();
+            }
+            None => {
+                *last = Some(LastSample {
+                    data: payload.to_vec(),
+                    received: Instant::now(),
+                })
+            }
+        }
+    }
+
     /// Start a statistics window for the given signals, a window which is open is replaced
     /// Returns the names which are not part of the running measurement
     pub fn begin_window(&self, names: &[String]) -> Vec<String> {

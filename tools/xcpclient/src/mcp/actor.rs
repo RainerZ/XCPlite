@@ -37,9 +37,9 @@ use log::{debug, error, info, trace, warn};
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
 
-use xcpclient::{A2lSource, DefaultEvent, EpkCheck, ParameterInfo, ParameterValue, Session, TargetInfo, format_values};
 use xcpclient::value_writer::{LastValue, ValueStore};
 use xcpclient::xcp_client::{A2lTypeEncoding, TransportProtocol, XcpMeasurementInfo, XcpParameterInfo, XcpTextDecoder};
+use xcpclient::{A2lSource, DefaultEvent, EpkCheck, ParameterInfo, ParameterValue, Session, TargetInfo, format_values};
 
 mod measure;
 pub use measure::{MeasureRequest, SampleRequest};

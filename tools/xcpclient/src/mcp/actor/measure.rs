@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 use log::{debug, error, info, trace, warn};
 
 use super::{ReplyTx, SessionActor, format_age, format_duration, format_significant, format_size, format_values};
-use xcpclient::{MeasurementOptions, MeasurementSummary, Session};
 use xcpclient::value_writer::WindowStatistics;
 use xcpclient::xcp_client::A2lValue;
+use xcpclient::{MeasurementOptions, MeasurementSummary, Session};
 
 /// Limits of a sample window
 pub const SAMPLE_NAMES_MAX: usize = 20;

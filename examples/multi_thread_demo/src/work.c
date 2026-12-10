@@ -7,9 +7,11 @@
 // - A new image is rendered when the area was changed, or in every batch in continuous mode (mandelbrot.continuous)
 // - In continuous mode the image zooms into the center by the factor mandelbrot.zoom per image, the zoom restarts after
 //   mandelbrot.images images, when the area is changed or when the width leaves ZOOM_MIN_WIDTH..ZOOM_MAX_WIDTH
+// - A changed center (x, y) restarts the zoom at the complete set (ZOOM_OVERVIEW_WIDTH), so the new center is visible: a step of
+//   the center at a small width would show only the inside of the set, which is black. A changed width restarts it at that width
 // - The image is written to the file mandelbrot.png when all lines are rendered, in continuous mode only the first image
 // - The console shows one line for each image
-// - Each image is streamed as MJPEG video with half the resolution over HTTP (mjpeg.c), open http://localhost:8080 in a browser
+// - Each image is streamed as MJPEG video with half the resolution over HTTP (mjpeg.c), open http://localhost:8081 in a browser
 //
 // See the interface contract in work.h
 
@@ -46,7 +48,7 @@
 #define MAX_ITER 254 // Iteration limit, pixel value 255 marks a point in the set
 
 // MJPEG video over HTTP, each image downscaled 2x2
-#define OPTION_HTTP_PORT 8080 // TCP port of the HTTP server, 0 = no HTTP server
+#define OPTION_HTTP_PORT 8081 // TCP port of the HTTP server, 0 = no HTTP server
 #define MJPEG_QUALITY 75      // JPEG quality 1..100
 #define PREVIEW_X_RES (X_RES / 2)
 #define PREVIEW_Y_RES (Y_RES / 2)
@@ -88,7 +90,7 @@ typedef struct mandelbrot {
 // Default parameters
 // Zoom 0.99416 = 0.9^(1/18), about 10 % per second at 18 images per second, 1730 images zoom to a width of about 2e-7
 // static const mandelbrot_t mandelbrot = {.x = -0.5, .y = 0.0, .width = 3.0, .zoom = 0.99416, .images = 0, .continuous = true}; // Complete set
-static const mandelbrot_t mandelbrot = {.x = -0.8015, .y = 0.1561, .width = 0.0055, .zoom = 0.99416, .images = 1730, .continuous = true};
+static const mandelbrot_t mandelbrot = {.x = -0.8015, .y = 0.1561, .width = 0.0055, .zoom = 0.996, .images = 1500, .continuous = true};
 
 // Calibration segment handle
 static tXcpCalSegIndex mandelbrot_calseg = XCP_UNDEFINED_CALSEG;
@@ -108,8 +110,10 @@ static double gPixelSize; // Size of a pixel on the complex plane
 // Below ZOOM_MIN_WIDTH the image gets blocky (double precision) and dark (MAX_ITER), the zoom restarts at mandelbrot.width
 #define ZOOM_MIN_WIDTH 1e-10
 #define ZOOM_MAX_WIDTH 4.0
+#define ZOOM_OVERVIEW_WIDTH 3.0 // Start width of the zoom after a change of the center, the complete set
 static bool gZooming = false;   // Zoom animation is running
 static mandelbrot_t gZoomStart; // Calibration parameters at the start of the zoom, a change of the area restarts it
+static double gZoomFrom;        // Start width of the zoom sequence: mandelbrot.width, or ZOOM_OVERVIEW_WIDTH after a change of the center
 static double gZoomWidth;       // Current width
 static uint32_t gZoomImage;     // Number of the current image in the zoom sequence, starting with 1
 
@@ -244,11 +248,11 @@ bool work_init(void) {
         return false;
     }
     A2lSetSegmentAddrMode(mandelbrot_calseg, mandelbrot);
-    A2lCreateParameter(mandelbrot.x, "Center of the area to render, real part", "", -2.0, 2.0);
-    A2lCreateParameter(mandelbrot.y, "Center of the area to render, imaginary part", "", -2.0, 2.0);
-    A2lCreateParameter(mandelbrot.width, "Width of the area to render", "", 0.0, 4.0);
-    A2lCreateParameter(mandelbrot.zoom, "Zoom factor per image in continuous mode, 1 = no zoom, < 1 zooms in", "", 0.5, 2.0);
-    A2lCreateParameter(mandelbrot.images, "Images of a zoom sequence in continuous mode, 0 = restart at the width limit only", "", 0, 1000000);
+    A2lCreateParameter(mandelbrot.x, "Center of the area to render, real part", "", -1.5, 0.5);
+    A2lCreateParameter(mandelbrot.y, "Center of the area to render, imaginary part", "", -1.0, 1.0);
+    A2lCreateParameter(mandelbrot.width, "Width of the area to render", "", 0.0, 3.0);
+    A2lCreateParameter(mandelbrot.zoom, "Zoom factor per image in continuous mode, 1 = no zoom, < 1 zooms in", "", 0.9, 1.1);
+    A2lCreateParameter(mandelbrot.images, "Images of a zoom sequence in continuous mode, 0 = restart at the width limit only", "", 0, 10000);
     A2lCreateParameter(mandelbrot.continuous, "Render a new image in every batch (with params.auto_restart), a PNG file is written for the first image only", "", 0, 1);
 
     // Measure the iteration counts of the image as a matrix with the event batch_done, triggered by main.c after work_complete
@@ -283,20 +287,26 @@ uint32_t work_begin_batch(void) {
     mandelbrot_t p = *params;
     XcpUnlockCalSeg(mandelbrot_calseg);
 
-    // Continuous mode: zoom into the center x, y by the factor zoom per image, starting at width
+    // Continuous mode: zoom into the center x, y by the factor zoom per image, starting at width, or at the complete set after a
+    // change of the center
     // The sequence of images does not depend on the frame rate, it restarts after p.images images
     uint64_t now = clockGetMonotonicNs();
     if (p.continuous) {
+        if (!gZooming || p.width != gZoomStart.width) {
+            gZoomFrom = p.width; // Start, or the width was changed: start at the width
+        } else if (p.x != gZoomStart.x || p.y != gZoomStart.y) {
+            gZoomFrom = ZOOM_OVERVIEW_WIDTH; // The center was changed: start at the complete set and zoom into the new center
+        }
         if (!gZooming || p.x != gZoomStart.x || p.y != gZoomStart.y || p.width != gZoomStart.width || (p.images != 0 && gZoomImage >= p.images)) {
             gZooming = true; // Start or restart: the area was changed, or the end of the sequence
             gZoomStart = p;
-            gZoomWidth = p.width;
+            gZoomWidth = gZoomFrom;
             gZoomImage = 1;
         } else {
             gZoomWidth *= p.zoom;
             gZoomImage++;
             if (!(gZoomWidth >= ZOOM_MIN_WIDTH && gZoomWidth <= ZOOM_MAX_WIDTH)) {
-                gZoomWidth = p.width; // Restart at the width limit, also on an invalid zoom factor (NaN)
+                gZoomWidth = gZoomFrom; // Restart at the width limit, also on an invalid zoom factor (NaN)
                 gZoomImage = 1;
             }
         }

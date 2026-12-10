@@ -7,11 +7,11 @@ authors = ["RainerZ"]
 description = "Simple XCP test client and ELF/A2L utilities"
 readme = "README.md"
 keywords = ["xcp", "a2l", "asam", "calibration", "measurement"]
-license = "MIT"  
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/vectorgrp/XCPlite"
 categories = ["automotive", "embedded", "command-line-utilities"]
 # Not in the crates.io package: files which are only useful in the repository
-exclude = ["/tests/mcp", "/.gitignore", "/rustfmt.toml"]
+exclude = ["/fixtures", "/tests", "/.gitignore", "/rustfmt.toml"]
 
  # more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

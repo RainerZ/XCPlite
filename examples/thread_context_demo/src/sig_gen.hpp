@@ -4,24 +4,22 @@
 // Waveform signal generator class
 
 /*
-An instance of class SignalGenerator creates various waveforms, such as sine, square, triangle, sawtooth
+An instance of class SignalGenerator creates various waveforms, such as sine, square, triangle, sawtooth, or noise
 Depending on calibration parameters ampl, phase, offset, period and the clip limits in struct SignalParametersT
 */
 
 #include <atomic>   // for std::atomic
 #include <cstdint>  // for uintxx_t
 #include <optional> // for std::optional
+#include <random>   // for std::mt19937
 #include <thread>   // for thread
 
 #include "xcplib.hpp" // for xcp::CalSeg, xcp::Context
 
+#include "main.hpp"       // for OPTION_SIMULATE_WORK
 #include "spsc_queue.hpp" // for SpscQueue
 
 //-----------------------------------------------------------------------------------------------
-
-// Sleeps in the spans which simulate work, for a nicer view in CANape or Perfetto
-// Comment out for a performance test
-// #define OPTION_SIMULATE_WORK
 
 inline void SimulateWork(uint32_t us) {
 #ifdef OPTION_SIMULATE_WORK
@@ -36,10 +34,12 @@ inline void SimulateWork(uint32_t us) {
 namespace signal_generator {
 
 enum SignalTypeT : uint8_t {
-    SINE = 0,     // Sine wave
-    SQUARE = 1,   // Square wave
-    TRIANGLE = 2, // Triangle wave
-    SAWTOOTH = 3  // Sawtooth wave
+    SINE = 0,          // Sine wave
+    SQUARE = 1,        // Square wave
+    TRIANGLE = 2,      // Triangle wave
+    SAWTOOTH = 3,      // Sawtooth wave
+    UNIFORM_NOISE = 4, // Uniformly distributed noise in [-1, +1], ignores period and phase
+    GAUSSIAN_NOISE = 5 // Normally distributed noise with standard deviation 1/3 (99.7 % within [-1, +1]), ignores period and phase
 };
 
 // Signal parameters struct
@@ -58,9 +58,9 @@ struct SignalParametersT {
 
 // Output sample
 struct SampleT {
-    double value;     // Signal value (in Volt)
-    uint64_t time_us; // Time of calculation, clockGetMonotonicUs() (in us)
-    uint32_t seq;     // Sample sequence number, starts with 0, samples dropped before this one: seq - previous seq - 1
+    double value;       // Signal value (in Volt)
+    uint64_t time_us;   // Time of calculation, clockGetMonotonicUs() (in us)
+    uint32_t seq;       // Sample sequence number, starts with 0, samples dropped before this one: seq - previous seq - 1
     xcp::SpanLink link; // Span context of the producer span which calculated the sample, for the span link of the consumer
 };
 
@@ -80,6 +80,7 @@ class SignalGenerator {
 
     double value_{0};           // Current value, written and measured in the task thread only
     double normalized_time_{0}; // Current normalized time in [0.0..1.0[
+    std::mt19937 rng_;          // Noise generator, seeded from the instance name: the same sequence in every run, used in the task thread only
 
     SpscQueue<SampleT> queue_; // Output samples, written by the task thread, read by Poll()
     uint32_t seq_{0};          // Sequence number of the next sample, written in the task thread only (reset by Start() while stopped)

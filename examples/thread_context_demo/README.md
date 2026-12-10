@@ -49,7 +49,7 @@ xcpclient --udp --mea '.*' --time 5 --mcap trace.mcap
 # or remote
 xcpclient --udp --dest-addr 192.168.0.206 --upload-a2l --mea 'SigGen1.value_' 'SigGen2.value_' --time 5 --perfetto trace.json
 
-# Calibrate task cycle times for performance testing
+# Calibrate task cycle times for performance testing (a build without OPTION_SIMULATE_WORK, see "Performance and tuning parameters")
 # Measuring all signal with these calibrations will produce 3.5 million span-events and 30 MByte/s per second
 xcpclient --udp --cal SigGen2.sample_time_us 5 
 xcpclient --udp --cal SigGen1.sample_time_us 5
@@ -98,6 +98,8 @@ the category `span_link` (or "All"). The categories are not shown by default. Th
 slice of the selected tracks within the selected time range.
 
 ### Screenshots
+
+The screenshots were taken with a build without `OPTION_SIMULATE_WORK` (see "What the demo measures"): the spans show the real execution times of a few microseconds, at the full data rate. With the default build the spans last milliseconds.
 
 #### Signals
 
@@ -232,7 +234,9 @@ The event names carry the context name, so the event list and the event groups o
 
 `Poll()` does not attach the context of its instance, it runs in the context of its caller. Its span `poll` is therefore nested in `get_channel1` or `get_channel2` in the context `Mainloop`, and this tells which instance was polled. The event `Mainloop.poll` is triggered for both instances, so `Mainloop.polled` contains the mixed values of both (just for demonstration). The alternative is in the code as a comment: with `xcp::Scope scope(context_)` in `Poll()`, the span and the event belong to the context of the instance (`SigGen1.poll`, `SigGen1.polled`). The span is then not nested in the span of the caller, because attaching a context starts without a current span, and the context is executed by two threads, see "Same context in multiple threads".
 
-By default the spans show the real execution times: Perfetto displays them with ns resolution, the data rate goes up to about 10 MByte/s and xcpclient keeps up with it. For a view which is easier to follow, with a much lower data rate, enable `OPTION_SIMULATE_WORK` in [src/sig_gen.hpp](src/sig_gen.hpp): the spans then contain sleeps which simulate work.
+By default the spans contain sleeps which simulate work (`OPTION_SIMULATE_WORK` in [src/sig_gen.hpp](src/sig_gen.hpp)): 2 ms in `calc`, 1 ms in `clip`, `poll` (when it got a sample) and `analyze`, 0.1 ms before and after each poll in `get_channel1` and `get_channel2`. This gives a view which is easy to follow in a Gantt chart and a moderate data rate. Measured on a Mac (Debug build, the span signals of `Mainloop`, `SigGen1` and `SigGen2` and the two channels of the main loop, 5 s): about 270 cycles per second of `SigGen1`, 200 of `SigGen2` and 130 of the main loop, a `task` lasts about 3.8 ms (a sleep of 1 ms lasts about 1.26 ms), together about 6700 span samples and 0.13 MByte of MDF per second.
+
+For a performance test, comment out `OPTION_SIMULATE_WORK`: the spans then show the real execution times, Perfetto displays them with ns resolution, the data rate goes up to about 10 MByte/s and xcpclient keeps up with it. See "Performance and tuning parameters".
 
 
 
@@ -338,7 +342,7 @@ An event stores the id of its context and its XCP event, a context id > 0 means 
 
 ## Performance and tuning parameters
 
-The demo produces a lot of DAQ packets: each span sends one packet at its begin and one at its end, and spans are about 75% of all packets. In the tests below, the application threads were mostly idle. The limits are the XCP transmit path (the transmit queue, the transmit thread and one `sendmsg` system call per UDP datagram), the UDP receive buffer of xcpclient and, on Linux, the timer slack of the demo threads.
+This section is about the demo built without `OPTION_SIMULATE_WORK` (the default build sleeps in its spans and produces far less). It then produces a lot of DAQ packets: each span sends one packet at its begin and one at its end, and spans are about 75% of all packets. In the tests below, the application threads were mostly idle. The limits are the XCP transmit path (the transmit queue, the transmit thread and one `sendmsg` system call per UDP datagram), the UDP receive buffer of xcpclient and, on Linux, the timer slack of the demo threads.
 
 ### Parameters
 
@@ -346,10 +350,10 @@ The demo produces a lot of DAQ packets: each span sends one packet at its begin 
 |---|---|---|---|
 | Transmit queue size | `OPTION_QUEUE_SIZE` in [src/main.cpp](src/main.cpp), parameter of `XcpEthServerInit` | about 4 MB, `1024 * 4024` (was 64 KB) | Must hold at least 10 ms of traffic. When less than one UDP datagram is ready and the queue is less than 50% full, the transmit thread sleeps 1 ms (`MAX_SLEEP_TIME_MS` in [src/xcpethtl.c](../../src/xcpethtl.c)). On macOS this sleep lasts longer under load. If the queue fills up in the meantime, packets are lost and the server prints `Transmit queue overflow`. 64 KB is about 4 ms at 15 MB/s and about 1 ms at 60 MB/s. |
 | MTU | `OPTION_MTU` in [src/xcplib_cfg.h](../../src/xcplib_cfg.h) | 1500 | One UDP datagram carries up to `OPTION_MTU - 28` bytes (1472 or 7968 bytes). Jumbo frames (8000) need about 5 times fewer `sendmsg` calls. On macOS this halves the CPU load of the transmit thread and of xcpclient. On Linux (Raspberry Pi 5) it saves only about 15% of the xcpclient CPU load at the same rate, but it raises the maximum rate by about 15% and reduces the losses. The path MTU must allow it: localhost works (macOS `lo0` 16384, Linux `lo` 65536), on Ethernet all network interfaces and switches need jumbo frames enabled, and a WLAN connection does not support them. xcpclient receives datagrams of up to 8000 bytes, so do not set `OPTION_MTU` above 8000 for xcpclient. |
-| Task delays | Calibration parameters `SigGen1.sample_time_us`, `SigGen2.sample_time_us`, `Mainloop.idle_sleep_us` | 25, 1000, 100 µs | Set the packet rate. Short sleeps are inaccurate: on macOS `sleepUs(20)` sleeps about 28 µs. 0 turns the threads into busy loops on macOS, which produce more packets than the transmit path can send. On Linux see timer slack. |
+| Task delays | Calibration parameters `SigGen1.sample_time_us`, `SigGen2.sample_time_us`, `Mainloop.idle_sleep_us` | 25, 1000, 100 µs | Set the packet rate (with `OPTION_SIMULATE_WORK` the sleeps in the spans set it, these delays hardly matter). Short sleeps are inaccurate: on macOS `sleepUs(20)` sleeps about 28 µs. 0 turns the threads into busy loops on macOS, which produce more packets than the transmit path can send. On Linux see timer slack. |
 | Timer slack (Linux) | `kTimerSlackNs` in [src/main.cpp](src/main.cpp), set with `prctl(PR_SET_TIMERSLACK, ...)` at the start of `main()`, before any thread is created; new threads inherit it | 1 ns (Linux default 50 µs) | Linux may delay the end of each `nanosleep` by up to the timer slack. With the Linux default of 50 µs, every sleep of the demo lasts at least about 50 µs, even `sleepUs(0)`, and the rate stays below 0.8 M packets/s for every delay setting. With 1 ns the delays work as on macOS. 0 is not possible, `prctl` then restores the default. Threads with a real-time policy (`SCHED_FIFO`, `SCHED_RR`) have no timer slack. |
 | UDP receive buffer | xcpclient requests 8 MB (`SO_RCVBUF`). Limit on the receiving host: Linux `net.core.rmem_max`, macOS `kern.ipc.maxsockbuf` | 8 MB on macOS, 416 KB on Linux with the default `rmem_max` | When xcpclient is late and the buffer is full, the system drops whole datagrams (up to about 75 packets with MTU 1500, about 400 with MTU 8000). The demo does not notice it. xcpclient reports these packets as lost, together with the packets lost in the transmit queue of the demo, from the gaps of the transport layer counter. On Linux allow 8 MB with `sudo sysctl -w net.core.rmem_max=8388608`, xcpclient warns when it gets less. Older xcpclient versions used the system default (Linux 208 KB, macOS 768 KB) and did not report lost packets. |
-| Simulated work | `OPTION_SIMULATE_WORK` in [src/sig_gen.hpp](src/sig_gen.hpp) | off | When defined, the spans sleep to give nicer Gantt charts. Keep it off for performance tests. |
+| Simulated work | `OPTION_SIMULATE_WORK` in [src/sig_gen.hpp](src/sig_gen.hpp) | off | When defined, the spans sleep for milliseconds to give Gantt charts which are easy to follow, at a moderate data rate. Comment it out for performance tests. |
 | Measured signals | xcpclient `--mea` | | The span signals (`<context>.span`, `.level`, `.span_dt`) produce most of the packets. Measuring fewer of them reduces the load. |
 | Build type | `-DCMAKE_BUILD_TYPE` | Debug with `build.sh` | The figures are from Release builds. |
 
@@ -366,7 +370,7 @@ xcpclient --udp --mea '.*' --time 5 --mdf trace.mf4
 
 Test setup for both machines:
 
-- Release build of the demo and of xcpclient, both on the same machine (localhost UDP).
+- Release build of the demo, with `OPTION_SIMULATE_WORK` commented out, and of xcpclient, both on the same machine (localhost UDP).
 - Transmit queue about 4 MB. All signals measured with `xcpclient --mea '.*' --time 5 --mdf`.
 - Packets/s is the number of DAQ packets stored in the MDF file per second. MB/s is the MDF file size per second.
 - CPU: 100% is one core. Lost in the demo is summed from the `Transmit queue overflow` messages of the demo. Receive drops are the datagrams dropped by full UDP receive buffers, from the system counters (Linux `/proc/net/snmp` `Udp: RcvbufErrors`, macOS `netstat -s -p udp` `dropped due to full socket buffers`). These counters count all sockets of the system.

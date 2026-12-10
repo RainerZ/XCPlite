@@ -133,7 +133,7 @@ endif()
 #     shm      -> shmtool, xcpdaemon
 #     others   -> (none)
 #   XCPLITE_BUILD_RUST_TOOLS  (any configuration)
-#                -> xcpclient, bintool  (requires cargo)
+#                -> xcpclient, bintool  (requires cargo; build.sh builds them with cargo itself, one by one)
 #   XCPLITE_BUILD_BPF_DEMO  (default configuration, Linux only)
 #                -> bpf_demo  (requires libbpf; set OFF to skip the slow find_library probe)
 #   XCPLITE_INSTALL  (any configuration)
@@ -690,9 +690,10 @@ if(XCPLITE_BUILD_RUST_TOOLS)
             VERBATIM
         )
         message(STATUS "Building bintool (Rust, cargo)")
+
         # Note: 'cmake --install' does NOT run 'cargo install' for these tools.
-        # Use 'build.sh rust_tools cargo_install' or run 'cargo install --path tools/xcpclient'
-        # and 'cargo install --path tools/bintool' manually to install to ~/.cargo/bin.
+        # Use 'build.sh rust_tools cargo_install' (or a single tool: 'build.sh xcpclient cargo_install'), or run
+        # 'cargo install --path tools/<crate>' to install to ~/.cargo/bin.
     endif()
 endif() # XCPLITE_BUILD_RUST_TOOLS
 

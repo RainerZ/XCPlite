@@ -114,7 +114,7 @@ ALIGNMENT_INT64 1
 /begin GROUP Events "Events" ROOT /begin SUB_GROUP batch_done jpeg work_done mainloop /end SUB_GROUP /end GROUP
 
 /begin MOD_PAR ""
-EPK "V5_18_13_27" ADDR_EPK 0x80000000
+EPK "V5_22_17_37" ADDR_EPK 0x80000000
 /begin MEMORY_SEGMENT epk "" DATA FLASH INTERN 0x80000000 32 -1 -1 -1 -1 -1
 /begin IF_DATA XCP
   /begin SEGMENT 0 /* number */ 2 /* pages */ 0 /*addr_ext*/ 0 0
