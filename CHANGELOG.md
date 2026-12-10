@@ -9,6 +9,8 @@ The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG
 
 - xcpclient 4.3.0, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
 - Experimental VLSD DAQ lists, non-standard XCP extension, see [docs/VLSD.md](docs/VLSD.md). Driver version 0x25 in `GET_COMM_MODE_INFO` signals VLSD support. 
+- rtos configuration: `xcplite.h` includes `namelist.h` only with `OPTION_DAQ_CONTEXT_LIST`, an integration which vendors the rtos subset no longer needs it.
+- ESP-IDF: the lock-free atomic assertions in `cal.h` accept value 1 with `ESP_PLATFORM`, ESP-IDF builds the ESP32-S3 with `-mdisable-hardware-atomics` and its `__atomic_*` library is lock-free for internal RAM, see [docs/CAL_RCU.md](docs/CAL_RCU.md) chapter 5.7.
 
 
 ## [V2.4.3]
