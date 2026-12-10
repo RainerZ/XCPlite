@@ -7,8 +7,8 @@ xcpclient is released together with XCPlite. Each entry names the xcpclient vers
 
 ## [4.3.0] - XCPlite V2.5.0
 
-- Support for of arrays and objects of any size. `--list-cal` shows the values of arrays, curves and axes, at most 16 elements.
-- New option `--max-struct-array <N>` to unroll array of structs
+- Support for arrays and objects of any size. `--list-cal` shows the values of arrays, curves and axes, at most 16 elements.
+- New option `--max-struct-array <N>` to unroll arrays of structs
 - Calibration with physical values.
 - Support for axes (`AXIS_PTS`). Treated like a curve. An axis with an event is measurable.
 - Command-line help: the text is wrapped to the terminal width, the options are grouped. `-h` shows a one-line summary per option, `--help` the details.
@@ -18,7 +18,7 @@ xcpclient is released together with XCPlite. Each entry names the xcpclient vers
 - Write `XCP_104.aml` next to an A2L file which was uploaded, loaded or created without `--embed-aml`.
 
 Fixed:
-- An A2L upload (`--upload-a2l`, MCP `xcp_connect`) works, when the A2L name contained a dot (`hello_xcp_V2.3`.
+- An A2L upload (`--upload-a2l`, MCP `xcp_connect`) works, when the A2L name contained a dot (`hello_xcp_V2.3`).
 
 xcpclient library:
 - The functions of xcpclient (connect, A2L upload/create/load, parameter read/write, parameter files, measurement) are now methods of a `Session` struct in a library. The session maintains online/offline and measurement running state. Added various examples how to use the library.
@@ -28,13 +28,17 @@ xcpclient library:
 - The receive task calls the new `XcpDaqDecoder::tick` and `DaqWriter::tick` (default: nothing) every 10 ms while DAQ runs, also when no packet arrives.
 - License MIT OR Apache-2.0 (was MIT), as every Rust crate of XCPlite, xcp-lite and xcp-registry: `LICENSE-MIT`, `LICENSE-APACHE`.
 - One version for the library and the command line tool, semver after the publication on crates.io. The package leaves out `fixtures/` and `tests/`; `cargo publish --dry-run` passes.
-- `set_udp_recv_buffer_size`: the receive buffer the UDP socket of the next connect asks for (default 8 MiB). `ValueStore::set_last`: the last sample of a DAQ list set from outside the receive task.
+- `set_udp_recv_buffer_size`: the receive buffer the UDP socket of the next connect asks for (default 8 MiB).
+- `ValueStore::set_last`: the last sample of a DAQ list set from outside the receive task.
+- `XcpMeasurementInfo.labels`: the labels of an enum conversion (`COMPU_VTAB`), `None` for other objects.
+- The registry crate `xcp_registry` 0.2.2 from crates.io (was 0.1).
+- `tools/` is one Cargo workspace (`xcpclient`, `bintool`): a build in `tools/xcpclient` uses `tools/Cargo.lock` and writes its binary to `tools/target/<debug|release>/xcpclient`. `cargo install --path tools/xcpclient` works as before.
 
 MCP server:
 - New MCP server mode (`--mcp`, `--mcp-read-only`, `--mcp-dir`, cargo feature `mcp`, default off: `cargo install --path . --locked --features mcp`): xcpclient offers its functions as tools to an AI assistant and keeps the XCP connection between the tool calls, see `docs/MCP.md`. The MCP server is part of the command line tool, not of the library.
 
 Experimental variable length signals (VLSD):
-- See [docs/VLSD.md](../../docs/VLSD.md)).
+- See [docs/VLSD.md](../../docs/VLSD.md).
 - `BLOB` objects of an A2L file are measurement variables. `BLOB` objects may be larger than 65535 bytes.
 - A `BLOB` with a measurement `<name>.length` is measured with a VLSD DAQ list (mode bit 0x80), which transfers only the actual length per event. The DAQ decoder reassembles the samples from their DTOs, a sample with a lost DTO is dropped. 
 - MCAP output of VLSD objects: one channel per object with the topic `/<object name>`, schema encoding `omgidl` (IDL and root type from the `ObjectDescription` annotation of the `BLOB`), message encoding `cdr`, the format of Foxglove for CDR messages. Samples with length 0 are skipped.
