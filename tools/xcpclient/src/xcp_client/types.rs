@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use xcp_registry::{McSupportData, McValueType};
+use xcp_registry::{McInstance, McSupportData, McValueType};
 
 use super::XcpClient;
 
@@ -183,6 +183,18 @@ pub struct A2lConversion {
 impl From<&McSupportData> for A2lConversion {
     fn from(mc_support_data: &McSupportData) -> A2lConversion {
         A2lConversion::new(mc_support_data.get_factor(), mc_support_data.get_offset(), mc_support_data.get_unit())
+    }
+}
+
+/// Like the conversion from the metadata, a boolean without labels of its own has the labels "false" and "true"
+impl From<&McInstance> for A2lConversion {
+    fn from(instance: &McInstance) -> A2lConversion {
+        let conversion = A2lConversion::from(instance.get_mc_support_data());
+        if *instance.value_type() == McValueType::Bool && !conversion.is_enum() {
+            A2lConversion::new(None, None, r#"0 "false" 1 "true""#)
+        } else {
+            conversion
+        }
     }
 }
 
@@ -689,5 +701,25 @@ mod tests {
         assert_eq!(c.unit(), "Volt");
         let c = A2lConversion::from(&McSupportData::new(McObjectType::Measurement).set_unit(r#"0 "OFF" 1 "ON""#));
         assert_eq!(c.convert(A2lValue::Unsigned(1)), A2lValue::Label("ON".into()));
+    }
+
+    #[test]
+    fn test_a2l_conversion_bool() {
+        use xcp_registry::{McAddress, McDimType, McObjectType, Registry};
+        let mut registry = Registry::new();
+        let mut conversion = |name: &'static str, value_type, unit: &'static str| {
+            let support_data = McSupportData::new(McObjectType::Measurement).set_unit(unit);
+            registry
+                .instance_list
+                .add_instance(name, McDimType::new(value_type, 1, 1), support_data, McAddress::new_event_dyn(0, 1, 0))
+                .unwrap();
+            A2lConversion::from(registry.instance_list.get_instance(name, McObjectType::Measurement, None).unwrap())
+        };
+        let c = conversion("flag", McValueType::Bool, "");
+        assert_eq!(c.convert(A2lValue::Unsigned(0)), A2lValue::Label("false".into()));
+        assert_eq!(c.convert(A2lValue::Unsigned(1)), A2lValue::Label("true".into()));
+        let c = conversion("switch", McValueType::Bool, r#"0 "OFF" 1 "ON""#);
+        assert_eq!(c.convert(A2lValue::Unsigned(1)), A2lValue::Label("ON".into()));
+        assert!(!conversion("byte", McValueType::Ubyte, "").is_enum());
     }
 }

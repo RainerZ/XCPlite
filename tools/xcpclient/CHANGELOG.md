@@ -19,6 +19,7 @@ xcpclient is released together with XCPlite. Each entry names the xcpclient vers
 
 Fixed:
 - An A2L upload (`--upload-a2l`, MCP `xcp_connect`) works, when the A2L name contained a dot (`hello_xcp_V2.3`).
+- A boolean has the labels `false` and `true`, like an enum. Boolean measurements of an xcp-lite A2L file need an `xcp_registry` newer than 0.2.2, which loads them as a plain byte.
 
 xcpclient library:
 - The functions of xcpclient (connect, A2L upload/create/load, parameter read/write, parameter files, measurement) are now methods of a `Session` struct in a library. The session maintains online/offline and measurement running state. Added various examples how to use the library.

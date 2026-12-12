@@ -79,7 +79,7 @@ impl XcpClient {
         let registry = self.registry.as_ref()?;
         let instance = calibration_instance(registry, name)?;
         let (ext, addr) = instance.get_address().get_a2l_addr(registry);
-        let conversion = A2lConversion::from(instance.get_mc_support_data());
+        let conversion = A2lConversion::from(instance);
         let limits = match (instance.get_min(), instance.get_max()) {
             (Some(lower), Some(upper)) if !is_struct_array(instance) => Some(A2lLimits { lower, upper }),
             _ => None,
@@ -158,7 +158,7 @@ impl XcpClient {
                     return Err(format!("Characteristic {} is not a basic type value", name).into());
                 };
                 let a2l_limits: A2lLimits = A2lLimits { lower, upper };
-                let conversion = A2lConversion::from(instance.get_mc_support_data());
+                let conversion = A2lConversion::from(instance);
                 let mut o = XcpClientCalibrationObject::new(instance.get_name(), a2l_addr, a2l_type, a2l_limits, conversion);
                 let size = o.get_type.size;
                 if size >= 256 {

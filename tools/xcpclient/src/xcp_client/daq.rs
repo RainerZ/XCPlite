@@ -326,7 +326,7 @@ impl XcpClient {
             size: instance.value_size(),
             encoding: instance.value_type().into(),
         };
-        let conversion = A2lConversion::from(instance.get_mc_support_data());
+        let conversion = A2lConversion::from(instance);
         XcpClientMeasurementObject::new(name, a2l_addr, a2l_type, conversion)
             .with_dim([instance.x_dim(), instance.y_dim()])
             .with_vlsd_length(self.vlsd_length(name, instance))
