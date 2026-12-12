@@ -19,7 +19,7 @@ xcpclient is released together with XCPlite. Each entry names the xcpclient vers
 
 Fixed:
 - An A2L upload (`--upload-a2l`, MCP `xcp_connect`) works, when the A2L name contained a dot (`hello_xcp_V2.3`).
-- A boolean has the labels `false` and `true`, like an enum. Boolean measurements of an xcp-lite A2L file need an `xcp_registry` newer than 0.2.2, which loads them as a plain byte.
+- A boolean has the labels `false` and `true`, like an enum.
 
 xcpclient library:
 - The functions of xcpclient (connect, A2L upload/create/load, parameter read/write, parameter files, measurement) are now methods of a `Session` struct in a library. The session maintains online/offline and measurement running state. Added various examples how to use the library.
@@ -32,7 +32,7 @@ xcpclient library:
 - `set_udp_recv_buffer_size`: the receive buffer the UDP socket of the next connect asks for (default 8 MiB).
 - `ValueStore::set_last`: the last sample of a DAQ list set from outside the receive task.
 - `XcpMeasurementInfo.labels`: the labels of an enum conversion (`COMPU_VTAB`), `None` for other objects.
-- The registry crate `xcp_registry` 0.2.2 from crates.io (was 0.1).
+- The registry crate `xcp_registry` 0.2.3 from crates.io (was 0.1).
 - `tools/` is one Cargo workspace (`xcpclient`, `bintool`): a build in `tools/xcpclient` uses `tools/Cargo.lock` and writes its binary to `tools/target/<debug|release>/xcpclient`. `cargo install --path tools/xcpclient` works as before.
 
 MCP server:

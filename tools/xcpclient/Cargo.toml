@@ -58,8 +58,8 @@ indexmap = "2.14"
 cpp_demangle = "0.5" 
 
 # Registry
-# From crates.io, 0.2.2 for AXIS_PTS and the CURVE and MAP sizes from AXIS_DESCR
-xcp_registry = { version = "0.2.2", features = ["a2l_reader"] }
+# From crates.io, 0.2.2 for AXIS_PTS and the CURVE and MAP sizes from AXIS_DESCR, 0.2.3 for the type of booleans
+xcp_registry = { version = "0.2.3", features = ["a2l_reader"] }
 # From a local clone of https://github.com/RainerZ/xcp-registry
 # Temporarily
 # xcp_registry = { path = "../../../xcp-registry/xcp_registry", features = ["a2l_reader"] }
