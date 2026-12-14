@@ -28,12 +28,20 @@
 
 static int16_t checked_socket_recv(SOCKET_HANDLE socket, uint8_t *buffer, uint16_t size, bool wait_all);
 static int16_t checked_socket_recv_from(SOCKET_HANDLE socket, uint8_t *buffer, uint16_t size, uint8_t *addr, uint16_t *port, uint64_t *time);
+static int16_t checked_socket_send_to(SOCKET_HANDLE socket, const uint8_t *buffer, uint16_t size, const uint8_t *addr, uint16_t port, uint64_t *time);
+#if defined(OPTION_QUEUE_64_FIX_SIZE) || defined(OPTION_QUEUE_64_VAR_SIZE)
+static int16_t checked_socket_send_to_v(SOCKET_HANDLE socket, tQueueBuffer buffers[], uint16_t count, const uint8_t *addr, uint16_t port);
+#endif
 
 #define socketRecv checked_socket_recv
 #define socketRecvFrom checked_socket_recv_from
+#define socketSendTo checked_socket_send_to
+#define socketSendToV checked_socket_send_to_v
 #include "xcpethtl.c"
 #undef socketRecv
 #undef socketRecvFrom
+#undef socketSendTo
+#undef socketSendToV
 
 //-----------------------------------------------------------------------------------------------------
 // Test fixture
@@ -50,6 +58,8 @@ static struct sockaddr_in server_addr;
 static unsigned header_only_reads;
 static bool expect_header_only;
 static int receive_error;
+static atomic_uint_least32_t send_error;        // Error of all UDP sends while not 0, as if the network was down
+static atomic_uint_least32_t failed_send_count; // Number of UDP sends failed with send_error
 
 //-----------------------------------------------------------------------------------------------------
 // Socket helpers
@@ -115,6 +125,26 @@ static int16_t checked_socket_recv_from(SOCKET_HANDLE socket, uint8_t *buffer, u
     }
     return socketRecvFrom(socket, buffer, size, addr, port, time);
 }
+
+static bool fail_send(void) {
+    uint32_t error = (uint32_t)atomic_load(&send_error);
+    if (error == 0) {
+        return false;
+    }
+    atomic_fetch_add(&failed_send_count, 1);
+    set_receive_error((int)error);
+    return true;
+}
+
+static int16_t checked_socket_send_to(SOCKET_HANDLE socket, const uint8_t *buffer, uint16_t size, const uint8_t *addr, uint16_t port, uint64_t *time) {
+    return (fail_send() == true) ? -1 : socketSendTo(socket, buffer, size, addr, port, time);
+}
+
+#if defined(OPTION_QUEUE_64_FIX_SIZE) || defined(OPTION_QUEUE_64_VAR_SIZE)
+static int16_t checked_socket_send_to_v(SOCKET_HANDLE socket, tQueueBuffer buffers[], uint16_t count, const uint8_t *addr, uint16_t port) {
+    return (fail_send() == true) ? -1 : socketSendToV(socket, buffers, count, addr, port);
+}
+#endif
 
 static void open_client(void) {
     client = socket(AF_INET, (use_tcp == true) ? SOCK_STREAM : SOCK_DGRAM, 0);
@@ -645,6 +675,91 @@ static void test_udp_server_recovery(void) {
     teardown();
 }
 
+// Queue one message for the transmit thread and wait until it has been taken
+static void transmit_via_queue(uint8_t marker) {
+    tQueueBuffer buffer = queueAcquire(gXcpTl.queue, 8);
+    CHECK(buffer.buffer != NULL);
+    memset(buffer.buffer, marker, 8);
+    buffer.buffer[0] = PID_EV;
+    queuePush(gXcpTl.queue, &buffer, true);
+    CHECK(XcpTlWaitForTransmitQueueEmpty(2000));
+}
+
+// Receive a message sent by transmit_via_queue, returns the transport layer counter
+static uint16_t expect_queued_message(uint8_t marker) {
+    uint8_t frame[XCPTL_TRANSPORT_LAYER_HEADER_SIZE + 8];
+    if (use_tcp == true) {
+        receive_bytes(frame, sizeof(frame));
+    } else {
+        ssize_t n = recv(client, (char *)frame, sizeof(frame), 0);
+        CHECK(n == (ssize_t)sizeof(frame));
+    }
+    CHECK(frame[4] == PID_EV);
+    CHECK(frame[5] == marker);
+    return frame[2] | (uint16_t)frame[3] << 8;
+}
+
+// The transmit thread must survive a network interruption and the client must see the loss in the counter.
+static void test_udp_network_interruption(void) {
+    setup(false);
+    connect_xcp();
+    transmit_via_queue(1);
+    uint16_t ctr = expect_queued_message(1);
+#ifdef _WIN
+    const int errors[] = {WSAENETUNREACH, WSAEHOSTUNREACH, WSAENETDOWN, WSAEMSGSIZE};
+#else
+    const int errors[] = {ENETUNREACH, EHOSTUNREACH, ENETDOWN, EMSGSIZE};
+#endif
+    for (size_t i = 0; (i < (sizeof(errors) / sizeof(errors[0]))); i++) {
+        atomic_store(&failed_send_count, 0);
+        atomic_store(&send_error, (uint32_t)errors[i]);
+        transmit_via_queue(2);
+        transmit_via_queue(3);
+        // The message leaves the queue before it is sent
+        for (unsigned ms = 0; (ms < 2000) && (atomic_load(&failed_send_count) < 2); ms++) {
+            sleepMs(1);
+        }
+        CHECK(atomic_load(&failed_send_count) == 2);
+        atomic_store(&send_error, 0);
+        CHECK(XcpEthServerStatus());
+        expect_no_response();
+        transmit_via_queue(4);
+        uint16_t next = expect_queued_message(4);
+        CHECK((uint16_t)(next - ctr) == 3);
+        ctr = next;
+    }
+    check_status();
+    teardown();
+}
+
+#if !defined(_WIN) && !defined(_FREE_RTOS)
+
+// The transmit thread must survive a client which closes the connection while data is sent.
+static void test_tcp_client_lost(void) {
+    setup(true);
+    connect_xcp();
+    for (unsigned i = 0; (i < 5); i++) {
+        transmit_via_queue(1);
+        expect_queued_message(1);
+        // Reset the connection, the next sends fail
+        struct linger linger = {.l_onoff = 1, .l_linger = 0};
+        CHECK(setsockopt(client, SOL_SOCKET, SO_LINGER, &linger, sizeof(linger)) == 0);
+        close_client();
+        for (unsigned n = 0; (n < 10); n++) {
+            transmit_via_queue(2);
+        }
+        CHECK(XcpEthServerStatus());
+        open_client();
+        connect_xcp();
+        check_status();
+    }
+    transmit_via_queue(3);
+    expect_queued_message(3);
+    teardown();
+}
+
+#endif
+
 //-----------------------------------------------------------------------------------------------------
 // Test runner
 
@@ -677,6 +792,10 @@ static const struct {
     {"tcp_server_recovery", test_tcp_server_recovery, true},
     {"tcp_streaming", test_tcp_streaming, true},
     {"udp_server_recovery", test_udp_server_recovery, true},
+    {"udp_network_interruption", test_udp_network_interruption, true},
+#if !defined(_WIN) && !defined(_FREE_RTOS)
+    {"tcp_client_lost", test_tcp_client_lost, true},
+#endif
 };
 
 int main(int argc, char **argv) {

@@ -549,11 +549,8 @@ THREAD_FUNC_RETURN XcpServerTransmitThread(void *par) {
     while (gXcpServer.transmit_thread_running) {
 
         // Transmit all committed messages from the transmit queue
-        int32_t n = XcpTlHandleTransmitQueue();
-        if (n < 0) {
-            DBG_PRINT_ERROR("XcpTlHandleTransmitQueue failed!\n");
-            break; // error - terminate thread
-        }
+        // A failed send is not fatal, the thread must survive a network interruption or a closed TCP connection
+        XcpTlHandleTransmitQueue();
 
 #ifdef TEST_ENABLE_DBG_CHECKS
         uint64_t now = clockGetMonotonicNs();

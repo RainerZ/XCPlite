@@ -103,6 +103,9 @@ static struct {
     uint16_t master_port;
     bool master_addr_valid;
 
+    // Failed sends to the master since the last successful one, or since the TCP connection was accepted, protected by ctr_mutex
+    uint32_t send_error_count;
+
     // Multicast
 #ifdef XCPTL_ENABLE_MULTICAST
     THREAD_HANDLE multicast_thread_handle;
@@ -134,6 +137,52 @@ static int handleXcpMulticastCommand(int n, tXcpCtoMessage *p, uint8_t *dstAddr,
 //-------------------------------------------------------------------------------------------------------
 // Ethernet transport layer socket functions
 
+// Check if a segment can be sent to the master
+// Must be called with ctr_mutex locked
+static bool isMasterReachable(void) {
+#ifdef XCPTL_ENABLE_TCP
+    if (isTCP()) {
+        // After a failed send the byte stream is broken and the connection is given up, see handleSendResult
+        return gXcpTl.socket != INVALID_SOCKET_HANDLE && gXcpTl.send_error_count == 0;
+    }
+#endif
+    return gXcpTl.master_addr_valid;
+}
+
+// Handle the result of a send to the master
+// A failed send is not fatal, the segment is lost and the transmit thread goes on:
+//  UDP: The network may be down for a while (cable unplugged, interface without address), transmission resumes with the first send which succeeds.
+//  TCP: The connection is shut down, the receive thread notices this, closes it and accepts a new one.
+// Only the first of consecutive errors is reported, there may be thousands per second while the network is down
+// Must be called with ctr_mutex locked
+static bool handleSendResult(bool ok) {
+    if (ok) {
+        if (gXcpTl.send_error_count > 0) {
+            DBG_PRINTF_WARNING("XCP transmission resumed, %" PRIu32 " segments could not be sent\n", gXcpTl.send_error_count);
+            gXcpTl.send_error_count = 0;
+        }
+        return true;
+    }
+    if (gXcpTl.send_error_count == 0) {
+        int32_t err = socketGetLastError();
+        DBG_PRINTF_ERROR("XCP send failed (errno=%d, %s), data is lost until the connection is restored!\n", err, socketGetErrorString(err));
+        if (err == SOCKET_ERROR_MSGSIZE) {
+            // The segment exceeds the path MTU and must not be fragmented. This is a configuration problem, not a transient error
+            DBG_PRINTF_ERROR("Segment exceeds the path MTU, reduce OPTION_MTU (currently %u, giving XCPTL_MAX_SEGMENT_SIZE=%u) to fit the link!\n", (unsigned)OPTION_MTU,
+                             (unsigned)XCPTL_MAX_SEGMENT_SIZE);
+        }
+#ifdef XCPTL_ENABLE_TCP
+        if (isTCP()) {
+            socketShutdown(gXcpTl.socket);
+        }
+#endif
+    }
+    if (gXcpTl.send_error_count < UINT32_MAX) {
+        gXcpTl.send_error_count++;
+    }
+    return false;
+}
+
 #if !defined(OPTION_QUEUE_64_FIX_SIZE) && !defined(OPTION_QUEUE_64_VAR_SIZE)
 
 // Transmit a UDP datagram or TCP segment (contains multiple XCP DTO messages or a single CRM message (len+ctr+packet+fill))
@@ -156,6 +205,10 @@ static bool XcpEthTlSend(const uint8_t *data, uint16_t size, const uint8_t *addr
     gXcpTxPacketCount++;
 #endif
 
+    if (addr == NULL && !isMasterReachable()) {
+        return false;
+    }
+
 #ifdef XCPTL_ENABLE_TCP
     if (isTCP()) {
         r = socketSend(gXcpTl.socket, data, size);
@@ -166,10 +219,6 @@ static bool XcpEthTlSend(const uint8_t *data, uint16_t size, const uint8_t *addr
         if (addr != NULL) { // Respond to given addr and port (used for multicast only)
             r = socketSendTo(gXcpTl.socket, data, size, addr, port, NULL);
         } else { // Respond to active master
-            if (!gXcpTl.master_addr_valid) {
-                DBG_PRINT_ERROR("XcpEthTlSend: invalid master address!\n");
-                return false;
-            }
 #if XCPTL_TX_HEADROOM > 0
             if (has_headroom) { // zero copy: the transport writes its header into the headroom
                 r = socketSendToReserved(gXcpTl.socket, data, size, gXcpTl.master_addr, gXcpTl.master_port, NULL);
@@ -182,11 +231,10 @@ static bool XcpEthTlSend(const uint8_t *data, uint16_t size, const uint8_t *addr
     }
 #endif // UDP
 
-    if (r != size) {
-        DBG_PRINTF_ERROR("XcpEthTlSend: send failed (result=%d, size=%u)!\n", r, size);
-        return false;
+    if (addr != NULL) {
+        return r == size; // Multicast response, not a send to the master
     }
-    return true;
+    return handleSendResult(r == size);
 }
 #endif // !defined(OPTION_QUEUE_64_FIX_SIZE) && !defined(OPTION_QUEUE_64_VAR_SIZE)
 
@@ -222,6 +270,10 @@ static bool XcpEthTlSendV(tQueueBuffer buffers[], uint16_t count) {
     gXcpTxIoVectorCount += count;
 #endif
 
+    if (!isMasterReachable()) {
+        return false;
+    }
+
 #ifdef XCPTL_ENABLE_TCP
     if (isTCP()) {
         r = socketSendV(gXcpTl.socket, buffers, count);
@@ -229,21 +281,12 @@ static bool XcpEthTlSendV(tQueueBuffer buffers[], uint16_t count) {
 #endif
 #ifdef XCPTL_ENABLE_UDP
     {
-
         // Respond to active master
-        if (!gXcpTl.master_addr_valid) {
-            DBG_PRINT_ERROR("XcpEthTlSendV: invalid master address!\n");
-            return false;
-        }
         r = socketSendToV(gXcpTl.socket, buffers, count, gXcpTl.master_addr, gXcpTl.master_port);
     }
 #endif // UDP
 
-    if (r <= 0) {
-        DBG_PRINTF_ERROR("XcpEthTlSend: vectored send failed (result=%d)!\n", r);
-        return false;
-    }
-    return true;
+    return handleSendResult(r > 0);
 }
 #endif // OPTION_QUEUE_64_FIX_SIZE
 
@@ -404,11 +447,15 @@ bool XcpEthTlHandleCommands(void) {
             // Blocking
             if (gXcpTl.listen_socket == INVALID_SOCKET_HANDLE)
                 return false; // Listen socket closed
-            gXcpTl.socket = socketAccept(gXcpTl.listen_socket, gXcpTl.master_addr);
-            if (gXcpTl.socket == INVALID_SOCKET_HANDLE) {
+            SOCKET_HANDLE accepted = socketAccept(gXcpTl.listen_socket, gXcpTl.master_addr);
+            if (accepted == INVALID_SOCKET_HANDLE) {
                 DBG_PRINTF_WARNING("XcpEthTlHandleCommands: socketAccept failed (errno=%d, %s)!\n", socketGetLastError(), socketGetErrorString(socketGetLastError()));
                 return true; // Ignore error from accept, retry in next loop iteration
             } else {
+                mutexLock(&gXcpTl.ctr_mutex);
+                gXcpTl.socket = accepted;
+                gXcpTl.send_error_count = 0;
+                mutexUnlock(&gXcpTl.ctr_mutex);
                 // Set receive timeout to allow periodic checks for shutdown and background tasks
                 socketSetTimeout(gXcpTl.socket, XCPTL_RECV_TIMEOUT_MS);
                 DBG_PRINTF3("XCP master %u.%u.%u.%u accepted!\n", gXcpTl.master_addr[0], gXcpTl.master_addr[1], gXcpTl.master_addr[2], gXcpTl.master_addr[3]);
@@ -438,7 +485,10 @@ bool XcpEthTlHandleCommands(void) {
                 // @@@@ TODO: Check if this sleep is really needed
                 sleepMs(100);
                 socketShutdown(gXcpTl.socket); // Shutdown the socket and close it to free resources and to be able to accept a new connection
+                // The transmit thread may still use the socket
+                mutexLock(&gXcpTl.ctr_mutex);
                 socketClose(&gXcpTl.socket);
+                mutexUnlock(&gXcpTl.ctr_mutex);
                 return true; // Ok, TCP socket closed, go to listen mode again
             } else {
             socket_error:
@@ -643,6 +693,7 @@ bool XcpEthTlInit(const uint8_t *addr, uint16_t port, bool useTCP, tQueueHandle 
     gXcpTl.server_port = port;
     gXcpTl.server_use_tcp = useTCP;
     gXcpTl.master_addr_valid = false;
+    gXcpTl.send_error_count = 0;
     gXcpTl.socket = INVALID_SOCKET_HANDLE;
 
     // Unicast UDP or TCP commands
@@ -795,7 +846,7 @@ void XcpEthTlGetInfo(bool *isTcp, uint8_t *mac, uint8_t *addr, uint16_t *port) {
 #define MAX_RETRIES 100          // Return to the caller after MAX_RETRIES (100ms to allow background tasks and graceful shutdown)
 
 // Collect queue buffers for one segment and transmit them
-// Returns n = number of bytes sent or -1 on error
+// Returns n = number of bytes taken from the queue, also if they could not be sent, a failed send is not fatal
 // Returns n = 0 after timeout, if there is nothing to send
 // Returns after each segment sent
 int32_t XcpTlHandleTransmitQueue(void) {
@@ -908,7 +959,8 @@ int32_t XcpTlHandleTransmitQueue(void) {
     }
 
     // Send the complete frame (blocking until sent)
-    bool res = XcpEthTlSendV(queue_buffers, index);
+    // If this fails, the segment is lost, the transport layer counter has already advanced, so the XCP client notices the loss
+    XcpEthTlSendV(queue_buffers, index);
 
     mutexUnlock(&gXcpTl.ctr_mutex);
 
@@ -919,12 +971,8 @@ int32_t XcpTlHandleTransmitQueue(void) {
         queueRelease(gXcpTl.queue, &queue_buffers[i]);
     }
 
-    if (res) {
-        // DBG_PRINTF3("XcpTlHandleTransmitQueue: Segment transmitted, length=%u, ctr=(%u-%u)\n", length, ctr - index + 1, ctr);
-        return (int32_t)length;
-    } else {
-        return -1; // error from send
-    }
+    // DBG_PRINTF3("XcpTlHandleTransmitQueue: Segment transmitted, length=%u, ctr=(%u-%u)\n", length, ctr - index + 1, ctr);
+    return (int32_t)length;
 }
 
 #else
@@ -951,7 +999,7 @@ int32_t XcpTlHandleTransmitQueue(void) {
     const uint32_t outer_loop_sleep_ms = 1; // Sleep time in ms for each outer loop
 #endif
 
-    int32_t n = 0;      // Number of bytes sent
+    int32_t n = 0;      // Number of bytes taken from the queue, also if they could not be sent
     bool flush = false; // Flush queue in regular intervals
 
     for (uint32_t j = 0; j < max_outer_loops; j++) {
@@ -974,16 +1022,13 @@ int32_t XcpTlHandleTransmitQueue(void) {
             } else {
                 // Send this frame (blocking)
                 // A transmit queue segment has QUEUE_SEGMENT_HEADER_SIZE headroom in front of it
-                bool r = XcpEthTlSend(b, l, NULL, 0, true);
+                // If this fails, the segment is lost
+                XcpEthTlSend(b, l, NULL, 0, true);
                 mutexUnlock(&gXcpTl.ctr_mutex);
 
                 // Free this buffer
                 queueRelease(gXcpTl.queue, &queue_buffer);
 
-                // Check result
-                if (!r) { // error
-                    return -1;
-                }
                 n += l;
             }
 

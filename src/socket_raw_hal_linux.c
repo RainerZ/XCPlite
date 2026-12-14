@@ -50,6 +50,7 @@ struct eth_hal_ctx {
     unsigned int mtu;      // interface MTU, i.e. the largest IP packet, excluding the Ethernet header
     uint8_t mac[6];        // interface MAC address
     char ifname[IFNAMSIZ]; // interface name
+    int send_errno;        // errno of the last failed write in eth_hal_send, 0 after a successful one, reports a persisting error only once
 };
 
 bool eth_hal_open(const char *config, tEthHalCtx **ctxp) {
@@ -185,18 +186,23 @@ int16_t eth_hal_send(tEthHalCtx *ctx, const uint8_t *frame, uint16_t len) {
                 continue; // interrupted before sending, retry
             // The frame is larger than MTU + 14 for this interface. Report it separately and
             // name the interface MTU: only the HAL knows that, and it is what has to be fixed.
+            bool report = (errno != ctx->send_errno); // link down fails for each frame
+            ctx->send_errno = errno;
             if (errno == EMSGSIZE) {
-                DBG_PRINTF_ERROR("eth_hal_send: frame of %u bytes is too large for interface %s (MTU %u, so at most %u bytes per frame)\n", len, ctx->ifname, ctx->mtu,
-                                 ctx->mtu + ETH_HDR_LEN);
+                if (report)
+                    DBG_PRINTF_ERROR("eth_hal_send: frame of %u bytes is too large for interface %s (MTU %u, so at most %u bytes per frame)\n", len, ctx->ifname, ctx->mtu,
+                                     ctx->mtu + ETH_HDR_LEN);
                 return ETH_HAL_ERROR_SIZE;
             }
-            DBG_PRINTF_ERROR("eth_hal_send: write failed (errno=%d, %s)\n", errno, strerror(errno));
+            if (report)
+                DBG_PRINTF_ERROR("eth_hal_send: write failed (errno=%d, %s)\n", errno, strerror(errno));
             return ETH_HAL_ERROR;
         }
         if (n != (ssize_t)len) {
             DBG_PRINTF_ERROR("eth_hal_send: partial write %zd of %u bytes\n", n, len);
             return ETH_HAL_ERROR;
         }
+        ctx->send_errno = 0;
         return (int16_t)len;
     }
 }

@@ -13,6 +13,7 @@ The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG
 - The Rust tools `xcpclient` and `bintool` are licensed under MIT OR Apache-2.0 (was MIT), with `LICENSE-MIT` and `LICENSE-APACHE` in their folders; the C/C++ library and tools stay MIT.
 - `build.sh`: the Rust tools can be built and installed one by one, targets `xcpclient`, `bintool` (e.g. `./build.sh xcpclient cargo_install`); `rust_tools` selects both. `build.sh` runs cargo itself; with Rust tools only, CMake and the C library are skipped.
 - `thread_context_demo`: signal types `UNIFORM_NOISE` (in [-1, +1]) and `GAUSSIAN_NOISE` (standard deviation 1/3), scaled by `ampl` plus `offset`; the noise generator of each signal generator is seeded from its instance name, the same sequence in every run.
+- Bugfix: the transmit thread of the XCP server ended at the first failed send, so after a short network interruption (UDP: cable unplugged, interface without address) or a lost TCP client during a measurement the server still answered commands, but sent no DAQ data until the application was restarted. Now the segment is lost (visible to the client in the transport layer counter) and transmission resumes with the network, on TCP with the next connection. Only the first of consecutive send errors is reported. New cases `udp_network_interruption` and `tcp_client_lost` in `eth_transport_test`.
 
 
 ## [V2.4.3]

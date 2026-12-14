@@ -785,14 +785,8 @@ static int16_t mapSendResult(int16_t r, uint16_t bufferSize) {
         // The HAL reports a frame too large for the link separately: like the socket transport
         // with IP_MTU_DISCOVER, this surfaces as a distinct error rather than silent truncation.
         // There is no IPv4 fragmentation here, so this is always a configuration problem.
-        if (r == ETH_HAL_ERROR_SIZE) {
-            sLastError = SOCKET_ERROR_MSGSIZE;
-            DBG_PRINTF_ERROR("socketSendTo: segment of %u bytes does not fit into one Ethernet frame on this link.\n"
-                             "  Reduce OPTION_MTU (currently %u, giving XCPTL_MAX_SEGMENT_SIZE=%u), see the interface MTU reported above.\n",
-                             bufferSize, (unsigned)OPTION_MTU, (unsigned)XCPTL_MAX_SEGMENT_SIZE);
-        } else {
-            sLastError = SOCKET_ERROR_HAL;
-        }
+        // The transport layer reports the error, this may happen for each segment.
+        sLastError = (r == ETH_HAL_ERROR_SIZE) ? SOCKET_ERROR_MSGSIZE : SOCKET_ERROR_HAL;
         return -1;
     }
     return (int16_t)bufferSize; // the payload size, as the transport layer expects

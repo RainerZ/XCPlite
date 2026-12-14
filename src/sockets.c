@@ -288,7 +288,8 @@ int16_t socketSendTo(SOCKET_HANDLE socket, const uint8_t *buffer, uint16_t buffe
         if (socketIsClosed(errno)) {
             return 0; // Socket closed
         }
-        DBG_PRINTF_ERROR("socketSendTo: netconn_sendto failed (err=%d,%s)\n", err, socketGetErrorString(errno));
+        // Not an error print, this may happen for each datagram while the network is down, the caller reports it
+        DBG_PRINTF5("socketSendTo: netconn_sendto failed (err=%d,%s)\n", err, socketGetErrorString(errno));
         return -1;
     }
     return (int16_t)bufferSize;
@@ -490,7 +491,8 @@ int16_t socketSendTo(SOCKET_HANDLE socket, const uint8_t *buffer, uint16_t buffe
         if (socketIsClosed(err)) {
             return 0; // Socket closed
         }
-        DBG_PRINTF_ERROR("socketSendTo: lwip_sendto failed (errno=%d,%s)\n", err, socketGetErrorString(err));
+        // Not an error print, this may happen for each datagram while the network is down, the caller reports it
+        DBG_PRINTF5("socketSendTo: lwip_sendto failed (errno=%d,%s)\n", err, socketGetErrorString(err));
         return -1;
     }
     return n;
@@ -1671,15 +1673,9 @@ int16_t socketSendTo(SOCKET_HANDLE socket, const uint8_t *buffer, uint16_t size,
             DBG_PRINTF6("socketSendTo: socket closed (errno=%d,%s)\n", err, socketGetErrorString(err));
             return 0; // Transmit socket closed
         }
-        // EMSGSIZE means the datagram exceeds the path MTU and the DF bit set in socketOpen
-        // forbids fragmenting it. That is a configuration problem, not a transient error.
-        if (err == SOCKET_ERROR_MSGSIZE) {
-            DBG_PRINTF_ERROR("socketSendTo: segment of %u bytes exceeds the path MTU and must not be fragmented.\n"
-                             "  Reduce OPTION_MTU (currently %u, giving XCPTL_MAX_SEGMENT_SIZE=%u) to fit the link.\n",
-                             (unsigned)size, (unsigned)OPTION_MTU, (unsigned)XCPTL_MAX_SEGMENT_SIZE);
-            return -1;
-        }
-        DBG_PRINTF_ERROR("socketSendTo: sendto failed with errno=%d,%s!\n", err, socketGetErrorString(err));
+        // EMSGSIZE means the datagram exceeds the path MTU and the DF bit set in socketOpen forbids fragmenting it
+        // Not an error print, this may happen for each datagram while the network is down, the caller reports it
+        DBG_PRINTF5("socketSendTo: sendto failed with errno=%d,%s!\n", err, socketGetErrorString(err));
         return -1;
     }
     return (int16_t)n;
@@ -1770,13 +1766,9 @@ int16_t socketSendToV(SOCKET_HANDLE socket, tQueueBuffer buffers[], uint16_t cou
             DBG_PRINTF6("socketSendToV: socket closed (errno=%d,%s)\n", err, socketGetErrorString(err));
             return 0; // Transmit socket closed
         }
-        if (err == SOCKET_ERROR_MSGSIZE) {
-            DBG_PRINTF_ERROR("socketSendToV: segment of %" PRIu32 " bytes exceeds the path MTU and must not be fragmented.\n"
-                             "  Reduce OPTION_MTU (currently %u, giving XCPTL_MAX_SEGMENT_SIZE=%u) to fit the link.\n",
-                             total, (unsigned)OPTION_MTU, (unsigned)XCPTL_MAX_SEGMENT_SIZE);
-            return -1;
-        }
-        DBG_PRINTF_ERROR("socketSendToV: sendmsg failed with errno=%d,%s!\n", err, socketGetErrorString(err));
+        // EMSGSIZE means the datagram exceeds the path MTU and the DF bit set in socketOpen forbids fragmenting it
+        // Not an error print, this may happen for each datagram while the network is down, the caller reports it
+        DBG_PRINTF5("socketSendToV: sendmsg failed with errno=%d,%s!\n", err, socketGetErrorString(err));
         return -1;
     }
     if (total != n) {
