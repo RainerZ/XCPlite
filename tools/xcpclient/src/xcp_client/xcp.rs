@@ -102,6 +102,10 @@ pub const IDT_VECTOR_ELF_UPLOAD: u8 = 0xA3;
 pub const CAL_PAGE_MODE_ECU: u8 = 0x01;
 pub const CAL_PAGE_MODE_XCP: u8 = 0x02;
 
+// XCPlite calibration page numbers
+pub const CAL_PAGE_WORKING: u8 = 0; // RAM
+pub const CAL_PAGE_DEFAULT: u8 = 1; // FLASH
+
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // XCP error type
 
