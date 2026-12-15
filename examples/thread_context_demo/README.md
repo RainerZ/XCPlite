@@ -13,7 +13,7 @@ The demo main loop polls 2 instances of `SignalGenerator` until both queues (16 
 
 ## What can be measured and observed
 
-The demo shows how to observe the signal generation, the execution of the poll function, the queue level and the overflow count inside the `SignalGenerator` implementation, without the code knowing which instance it is and who calls the poll function. The instrumentation creates a consistent time series for each instance, so a standard XCP client tool or logger does not need to know how to interpret and demultiplex the data produced by the capture points in the code. The tool selects at runtime which instance or caller it observed, no data is transferred and collected for instances which are not selected. The caller instrumentation provides metrics such as the latency of a sample, and a span link from the consumer span to the producer span of each sample, which Perfetto shows as an arrow.
+The demo shows how to observe the signal generation, the execution of the poll function, the queue level and the overflow count inside the `SignalGenerator` implementation, without the code knowing which instance it is and who calls the poll function. The instrumentation creates a consistent time series for each instance, so a standard XCP client tool or logger does not need to know how to interpret and demultiplex the data produced by the capture points in the code. The tool selects at runtime which instance or caller it observed, no data is transferred and collected for instances which are not selected. The caller instrumentation provides metrics such as the latency of a sample, and a span link from the consumer span to the producer span of each sample, which a tool like Perfetto shows as an arrow.
 
 The xcpclient tool has an option to convert the XCP measurement data to the Chrome JSON trace format, which can be loaded in Perfetto and many other tools.
 
@@ -99,7 +99,7 @@ slice of the selected tracks within the selected time range.
 
 ### Screenshots
 
-The screenshots were taken with a build without `OPTION_SIMULATE_WORK` (see "What the demo measures"): the spans show the real execution times of a few microseconds, at the full data rate. With the default build the spans last milliseconds.
+The screenshots were taken with the default build, without `OPTION_SIMULATE_WORK` (see "What the demo measures"): the spans show the real execution times of a few microseconds, at the full data rate. With `OPTION_SIMULATE_WORK` the spans last milliseconds.
 
 #### Signals
 
@@ -165,8 +165,36 @@ The thread-local current context, the rules for threads (capture in the parent, 
 - **OTel separates instances with attributes, not with the context.** The idiomatic OTel solution is one signal name with an attribute such as `siggen.instance`, and the backend groups by it. A2L has no equivalent, so there is one signal per instance.
 - **One guard instead of two.** OTel separates the lifetime of a span (`span->End()`) from being the current span of a thread (scope). `DaqSpan` combines both, which is enough for synchronous sections in one thread. A span which begins in one thread and ends in another can not be expressed.
 
-The differences in the data model and in the treatment of time, order and causality are described in
-[docs/TIME_AND_CAUSALITY.md](../../docs/TIME_AND_CAUSALITY.md).
+
+## Comparison with Rust tracing
+
+The Rust crate [tracing](https://crates.io/crates/tracing) uses the same vocabulary (span, event, follows_from), but it is an in-process instrumentation API, not a distributed tracing data model. Structurally it is closer to XCPlite than OTel is.
+
+| Concept | OpenTelemetry | Rust `tracing` | XCPlite |
+|---|---|---|---|
+| Who is executing | Anonymous trace id and span id, one per request | No separate concept, a long-lived span with a field, for example `info_span!("siggen", instance = %name)` | `xcp::Context`, named and long-lived |
+| Make it current | Attach a context (thread-local) | `span.enter()` returns a guard, the subscriber keeps a stack per thread | `xcp::Scope`, `DaqContext` (thread-local) |
+| Timed section | Span, end separate from the scope | Span, lifetime (reference counted handle) separate from entering it | `DaqSpan`, one guard for both |
+| Point in time | Span event or log record with attributes | `event!`, `info!`, ... with fields | `DaqEventCtxVar`, samples declared variables |
+| Separate instances | Attributes, grouped by the backend | Fields, grouped by the subscriber | One context, events and signals per instance |
+| Causal relation without nesting | Span link (trace id, span id) | `span.follows_from(id)` | `xcp::SpanLink`, captured by value |
+| Where the data goes | SDK, exporter (OTLP), collector, backend | `Subscriber` and `Layer` in the process (`tracing-subscriber` fmt, `tracing-chrome`, `tracing-opentelemetry`, ...) | XCP DAQ to a tool (CANape, xcpclient to MDF or Perfetto) |
+| Across processes | Yes (W3C `traceparent`) | Only through the `tracing-opentelemetry` bridge | No |
+| Span across threads, async | Yes | Yes, `.instrument(span)` enters and exits the span at each poll of a future | No |
+| Timestamps | Taken by the SDK at span start and end | Not in the core, added by the subscriber | Taken on the target at the trigger, DAQ clock |
+
+The main points:
+
+- **Metadata and data are separated.** OTel exports self-describing records. `tracing` has a static callsite with metadata (name, target, level, field names) at each macro location, registered with the subscriber when it is executed for the first time, after that only ids and values are passed. This is the separation of A2L declaration and DAQ data. With `OPTION_DAQ_SPAN_SECTION_REGISTRATION`, XCPlite goes one step further: the span descriptors are constants in a linker section and known at link time.
+- **Who decides what is recorded.** In OTel and `tracing` the code passes the values (attributes, fields) explicitly. `tracing` filters per callsite by level and target and caches the result in the callsite, a disabled callsite costs about one atomic load. In XCP the code only defines capture points, the tool selects at runtime which variables are transferred, and the values are read from memory by address.
+- **No identity.** `tracing` has neither a trace id nor a named context. A span per instance, created in the constructor and entered in the task thread, behaves like `xcp::Context` with `xcp::Scope`, and nested spans get it as their parent. The data is still one stream which the subscriber has to separate by field or parent, the same mismatch as with OTel attributes.
+- **Two guards.** Like OTel, `tracing` separates the lifetime of a span from entering it. A span can be entered and exited many times, from different threads, which makes async code work. `DaqSpan` combines both, see above.
+- **Links.** `follows_from` relates two span ids inside the subscriber. The ids are assigned by the subscriber and may be reused after a span is closed. `xcp::SpanLink` does not use span instance ids, it carries track and timestamp by value, see "Span links and Perfetto arrows".
+- **Time and transport.** The `tracing` core has no clock and no data format, both come from the subscriber. `tracing-chrome` writes the Chrome trace JSON format which Perfetto reads, the counterpart of `xcpclient --perfetto`.
+
+### A tracing layer for the Rust version
+
+For the Rust crate [xcp-lite](https://github.com/vectorgrp/xcp-lite), a `tracing` `Layer` would be the natural way to bring existing `tracing` instrumentation to XCP. Its hooks correspond to the XCPlite API almost one to one: `register_callsite` to the registration of span names (`conv.spans`), `on_enter` and `on_exit` to the begin and end samples on `<context>.spans`, `on_follows_from` to `xcp::LinkSpan`. Open points are the missing named context, the instances would have to be separated by a field such as `instance`, and spans which are entered by several threads (async), see "Same context in multiple threads".
 
 
 ---
@@ -175,7 +203,7 @@ The differences in the data model and in the treatment of time, order and causal
 
 The XCPlite API extensions needed are part of the XCPlite C++ API, in [inc/xcplib_context.hpp](../../inc/xcplib_context.hpp) (included by `xcplib.hpp`). They need the option `OPTION_DAQ_CONTEXT_LIST`, which is enabled in the default and the shm configuration, the configurations with on-target A2L generation. They cost nothing when not used.
 
-The API extensions follow the XCPlite principles in on-target A2L generation mode: lazy registration, lock-free and no heap allocations. Span names may be registered at link time (`OPTION_DAQ_SPAN_SECTION_REGISTRATION`), contexts and their events at runtime. Contexts for no_a2l and rtos targets would need link-time registration of contexts and events as well (see "Possible follow-ups").
+The API extensions follow the XCPlite principles in on-target A2L generation mode: lazy registration, lock-free and no heap allocations. Span names may be registered at link time (`OPTION_DAQ_SPAN_SECTION_REGISTRATION`), contexts and their events at runtime. Contexts for no_a2l and rtos targets would need link-time registration of contexts (see "Possible follow-ups").
 
 | Term | Meaning |
 |---|---|
@@ -216,16 +244,17 @@ The demo has four contexts. `SigGen1` and `SigGen2` are the two signal generator
 | `Mainloop.sample1`, `Mainloop.sample2` | `Mainloop.value1`, `.latency1`, `.dropped1` and `Mainloop.value2`, `.latency2`, `.dropped2` | the main loop, for each sample polled from instance 1 or 2 |
 | `Mainloop.mainloop` | `Mainloop.channel1`, `Mainloop.channel2` (latest values) | the main loop, once per cycle |
 | `Main.spans`, `Mainloop.spans`, `SigGen1.spans`, `SigGen2.spans` | `.span`, `.level`, `.span_dt` | begin and end of each span in this context |
+| `PollLatency1`, `PollLatency2` | `.bins` (256 bin counters, 1 KByte; 16384 with `OPTION_LATENCY_HISTOGRAM_LARGE`), `.count`, `.overflow`, `.max_ns`, `.mean_ns`, `.bin_width_ns` of the poll latency histogram of instance 1 or 2 | the main loop, with the period `Mainloop.histogram_period_us`, see "Large measurement objects" |
 
-That is 13 events: 4 spans events, 2 for `clip` and 2 for `siggen` (one per instance), 4 for the code locations of the main loop and
-`Poll()`, and the links event of `Mainloop`.
+That is 15 events: 4 spans events, 2 for `clip` and 2 for `siggen` (one per instance), 4 for the code locations of the main loop and
+`Poll()`, the links event of `Mainloop` and the 2 histogram events (not context events).
 
 Spans:
 
 | Context | Spans | Executed by |
 |---|---|---|
 | `Main` | `initialize`: creates the two signal generator instances | main thread, once |
-| `Mainloop` | `poll_loop` with the nested spans `get_channel1` and `get_channel2` in turns until both queues are empty, each with a nested `poll`, then `analyze` | main thread, after an idle sleep of `Mainloop.idle_sleep_us` |
+| `Mainloop` | `poll_loop` with the nested spans `get_channel1` and `get_channel2` in turns until both queues are empty, each with a nested `poll`, then `analyze`, then `publish_histograms` when the histogram period has elapsed | main thread, after an idle sleep of `Mainloop.idle_sleep_us` |
 | `SigGen1`, `SigGen2` | `task` with the nested span `calc`, which has the nested span `clip` | task thread of the instance, with a sleep of `sample_time_us` after each cycle (25 us for `SigGen1`, 1 ms for `SigGen2`) |
 
 Span names are displayed through the enum conversion `conv.spans`, which the A2L generator creates from all span names registered when the A2L file is finalized.
@@ -234,20 +263,9 @@ The event names carry the context name, so the event list and the event groups o
 
 `Poll()` does not attach the context of its instance, it runs in the context of its caller. Its span `poll` is therefore nested in `get_channel1` or `get_channel2` in the context `Mainloop`, and this tells which instance was polled. The event `Mainloop.poll` is triggered for both instances, so `Mainloop.polled` contains the mixed values of both (just for demonstration). The alternative is in the code as a comment: with `xcp::Scope scope(context_)` in `Poll()`, the span and the event belong to the context of the instance (`SigGen1.poll`, `SigGen1.polled`). The span is then not nested in the span of the caller, because attaching a context starts without a current span, and the context is executed by two threads, see "Same context in multiple threads".
 
-By default the spans contain sleeps which simulate work (`OPTION_SIMULATE_WORK` in [src/sig_gen.hpp](src/sig_gen.hpp)): 2 ms in `calc`, 1 ms in `clip`, `poll` (when it got a sample) and `analyze`, 0.1 ms before and after each poll in `get_channel1` and `get_channel2`. This gives a view which is easy to follow in a Gantt chart and a moderate data rate. Measured on a Mac (Debug build, the span signals of `Mainloop`, `SigGen1` and `SigGen2` and the two channels of the main loop, 5 s): about 270 cycles per second of `SigGen1`, 200 of `SigGen2` and 130 of the main loop, a `task` lasts about 3.8 ms (a sleep of 1 ms lasts about 1.26 ms), together about 6700 span samples and 0.13 MByte of MDF per second.
+With `OPTION_SIMULATE_WORK` defined in [src/main.hpp](src/main.hpp) (off by default) the spans contain sleeps which simulate work: 2 ms in `calc`, 1 ms in `clip`, `poll` (when it got a sample) and `analyze`, 0.1 ms before and after each poll in `get_channel1` and `get_channel2`. This gives a view which is easy to follow in a Gantt chart and a moderate data rate. Measured on a Mac (Debug build, the span signals of `Mainloop`, `SigGen1` and `SigGen2` and the two channels of the main loop, 5 s): about 270 cycles per second of `SigGen1`, 200 of `SigGen2` and 130 of the main loop, a `task` lasts about 3.8 ms (a sleep of 1 ms lasts about 1.26 ms), together about 6700 span samples and 0.13 MByte of MDF per second.
 
-For a performance test, comment out `OPTION_SIMULATE_WORK`: the spans then show the real execution times, Perfetto displays them with ns resolution, the data rate goes up to about 10 MByte/s and xcpclient keeps up with it. See "Performance and tuning parameters".
-
-
-
-
-
-
-
-## OpenTelemetry version for comparison
-
-[otel/](otel/) contains the same demo (older version, not updated yet, no span links) instrumented with opentelemetry-cpp instead of XCP, as a reference for reading. It is not built by the XCPlite build and has not been compiled. Build and run notes, including a receiver for visualisation, are in the header of [otel/src/main.cpp](otel/src/main.cpp).
-
+Without `OPTION_SIMULATE_WORK`, the default and the build for performance tests, the spans show the real execution times, Perfetto displays them with ns resolution, the data rate goes up to about 10 MByte/s and xcpclient keeps up with it. See "Performance and tuning parameters".
 
 
 
@@ -340,9 +358,31 @@ An event stores the id of its context and its XCP event, a context id > 0 means 
 - **C++ only.** There is no C instrumentation API for contexts.
 
 
+## Large measurement objects
+
+The poll latency histograms are measurement objects of a realistic size by default (256 bins, 1 KByte). With `OPTION_LATENCY_HISTOGRAM_LARGE` in [src/main.cpp](src/main.cpp) they have 16384 bins (64 KByte) and produce a large amount of data at a low event rate, the opposite of the spans (many small packets at a high rate), for performance tests of the transmit path. The class `histogram::Histogram` ([src/histogram.hpp](src/histogram.hpp)) counts time samples in linear bins on the heap and registers itself in the A2L file with its own event, named like the instance. The main loop adds the poll latency of each sample (time from the calculation in the signal generator task until the poll, in ns) to `PollLatency1` or `PollLatency2`, and publishes both with the period `Mainloop.histogram_period_us`. The histograms are written and published by the main thread only, so each published histogram is consistent.
+
+| Parameter | Default | Effect |
+|---|---|---|
+| `kHistogramBins`, `kHistogramBinWidthNs` in [src/main.cpp](src/main.cpp) | 256 bins of 6.4 µs, 64 µs with `OPTION_SIMULATE_WORK`; with `OPTION_LATENCY_HISTOGRAM_LARGE` 16384 bins of 100 ns, 1 µs with `OPTION_SIMULATE_WORK` | Size of a histogram, 4 bytes per bin. Fixed when the A2L file is written. The range is the same in all cases, 1.64 ms or 16.4 ms. |
+| `Mainloop.histogram_period_us` | 100000 µs | Publish period, 0 publishes in every cycle of the main loop. Data rate = 2 × 4 × `kHistogramBins` bytes / period: 20 KByte/s by default, 1.3 MByte/s with `OPTION_LATENCY_HISTOGRAM_LARGE`. |
+| `Mainloop.histogram_accumulate` | 1 | 1: the histograms accumulate all samples, 0: they are reset after each publish. Switching to 0 and back resets them. |
+
+Limits of one event: the data must fit into one DAQ list, less than 252 ODTs of about 1456 bytes with MTU 1500 (about 360 KByte), and all measured data together into the DAQ memory (`OPTION_DAQ_MEM_SIZE` 16 KByte, 6 bytes per ODT entry of up to 248 bytes, about 650 KByte).
+
+
+Measured over 1 Gbit/s Ethernet with jumbo frames (MTU 9000 on both machines): the demo on a Raspberry Pi 5 (Release build, `OPTION_LATENCY_HISTOGRAM_LARGE` on, `OPTION_SIMULATE_WORK` off, `OPTION_MTU 8000`), can reach up to 100Mb/sm close to the payload limit of 1 Gbit/s.
+
+```bash
+# Example 125 MByte/s over localhost, with OPTION_LATENCY_HISTOGRAM_LARGE
+xcpclient --udp --cal Mainloop.histogram_period_us 1000
+xcpclient --udp --mea 'PollLatency.*' --time 5 --mdf histograms.mf4
+```
+
+
 ## Performance and tuning parameters
 
-This section is about the demo built without `OPTION_SIMULATE_WORK` (the default build sleeps in its spans and produces far less). It then produces a lot of DAQ packets: each span sends one packet at its begin and one at its end, and spans are about 75% of all packets. In the tests below, the application threads were mostly idle. The limits are the XCP transmit path (the transmit queue, the transmit thread and one `sendmsg` system call per UDP datagram), the UDP receive buffer of xcpclient and, on Linux, the timer slack of the demo threads.
+This section is about the default build, without `OPTION_SIMULATE_WORK` (with it the spans sleep and the demo produces far less). It then produces a lot of DAQ packets: each span sends one packet at its begin and one at its end, and spans are about 75% of all packets. In the tests below, the application threads were mostly idle. The limits are the XCP transmit path (the transmit queue, the transmit thread and one `sendmsg` system call per UDP datagram), the UDP receive buffer of xcpclient and, on Linux, the timer slack of the demo threads.
 
 ### Parameters
 
@@ -353,7 +393,8 @@ This section is about the demo built without `OPTION_SIMULATE_WORK` (the default
 | Task delays | Calibration parameters `SigGen1.sample_time_us`, `SigGen2.sample_time_us`, `Mainloop.idle_sleep_us` | 25, 1000, 100 µs | Set the packet rate (with `OPTION_SIMULATE_WORK` the sleeps in the spans set it, these delays hardly matter). Short sleeps are inaccurate: on macOS `sleepUs(20)` sleeps about 28 µs. 0 turns the threads into busy loops on macOS, which produce more packets than the transmit path can send. On Linux see timer slack. |
 | Timer slack (Linux) | `kTimerSlackNs` in [src/main.cpp](src/main.cpp), set with `prctl(PR_SET_TIMERSLACK, ...)` at the start of `main()`, before any thread is created; new threads inherit it | 1 ns (Linux default 50 µs) | Linux may delay the end of each `nanosleep` by up to the timer slack. With the Linux default of 50 µs, every sleep of the demo lasts at least about 50 µs, even `sleepUs(0)`, and the rate stays below 0.8 M packets/s for every delay setting. With 1 ns the delays work as on macOS. 0 is not possible, `prctl` then restores the default. Threads with a real-time policy (`SCHED_FIFO`, `SCHED_RR`) have no timer slack. |
 | UDP receive buffer | xcpclient requests 8 MB (`SO_RCVBUF`). Limit on the receiving host: Linux `net.core.rmem_max`, macOS `kern.ipc.maxsockbuf` | 8 MB on macOS, 416 KB on Linux with the default `rmem_max` | When xcpclient is late and the buffer is full, the system drops whole datagrams (up to about 75 packets with MTU 1500, about 400 with MTU 8000). The demo does not notice it. xcpclient reports these packets as lost, together with the packets lost in the transmit queue of the demo, from the gaps of the transport layer counter. On Linux allow 8 MB with `sudo sysctl -w net.core.rmem_max=8388608`, xcpclient warns when it gets less. Older xcpclient versions used the system default (Linux 208 KB, macOS 768 KB) and did not report lost packets. |
-| Simulated work | `OPTION_SIMULATE_WORK` in [src/sig_gen.hpp](src/sig_gen.hpp) | off | When defined, the spans sleep for milliseconds to give Gantt charts which are easy to follow, at a moderate data rate. Comment it out for performance tests. |
+| Histogram period | Calibration parameter `Mainloop.histogram_period_us` | 100 ms | Data rate of the poll latency histograms, 2 × 64 KByte per period with `OPTION_LATENCY_HISTOGRAM_LARGE`, see "Large measurement objects". |
+| Simulated work | `OPTION_SIMULATE_WORK` in [src/main.hpp](src/main.hpp) | off | When defined, the spans sleep for milliseconds to give Gantt charts which are easy to follow, at a moderate data rate. Leave it undefined for performance tests. |
 | Measured signals | xcpclient `--mea` | | The span signals (`<context>.span`, `.level`, `.span_dt`) produce most of the packets. Measuring fewer of them reduces the load. |
 | Build type | `-DCMAKE_BUILD_TYPE` | Debug with `build.sh` | The figures are from Release builds. |
 
@@ -370,7 +411,7 @@ xcpclient --udp --mea '.*' --time 5 --mdf trace.mf4
 
 Test setup for both machines:
 
-- Release build of the demo, with `OPTION_SIMULATE_WORK` commented out, and of xcpclient, both on the same machine (localhost UDP).
+- Release build of the demo, without `OPTION_SIMULATE_WORK`, and of xcpclient, both on the same machine (localhost UDP).
 - Transmit queue about 4 MB. All signals measured with `xcpclient --mea '.*' --time 5 --mdf`.
 - Packets/s is the number of DAQ packets stored in the MDF file per second. MB/s is the MDF file size per second.
 - CPU: 100% is one core. Lost in the demo is summed from the `Transmit queue overflow` messages of the demo. Receive drops are the datagrams dropped by full UDP receive buffers, from the system counters (Linux `/proc/net/snmp` `Udp: RcvbufErrors`, macOS `netstat -s -p udp` `dropped due to full socket buffers`). These counters count all sockets of the system.
@@ -448,31 +489,15 @@ Known weak points of the transmit thread, not changed yet:
 - The thread sleeps 1 ms even when the queue is full but the oldest entry is not committed yet. At 0 µs it is asleep about 35% of the time while packets are lost.
 - The `Transmit queue overflow` messages are printed by the transmit thread itself. This takes up to 5% of its time when the queue overflows, which makes the overflow worse.
 
-
 ## Possible follow-ups
 
 - Perfetto native protobuf format, if the JSON files get too large (about 90 bytes per span or signal sample).
 - Contexts and spans for no_a2l/rtos targets (needs link-time registration).
 - A group per context in the A2L file, containing the event groups of the context.
 - Optional connection to a real OTel backend, on target through opentelemetry-cpp or off target by exporting span records from xcpclient.
+- A `tracing` `Layer` in the Rust crate xcp-lite, see "A tracing layer for the Rust version".
 
 
-## Find overlaping spans in trace files
-
-[find_overlap.py](find_overlap.py) finds the moments in a trace file where a span of one context overlaps the same span of another
-context, to locate them in Perfetto. Times are in us since the measurement start, as in Perfetto. Without an overlap, it prints the
-smallest gap:
-
-```bash
-python3 examples/thread_context_demo/find_overlap.py trace.json --span calc --ctx SigGen1 SigGen2 --max 20
-```
-
-With `--also`, it lists only the overlaps during which a span of a third context runs, with the arrows that end in this span. The
-best moments come first: arrows from both signal generators, whose sources are close to the overlap:
-
-```bash
-python3 examples/thread_context_demo/find_overlap.py trace.json --also Mainloop poll_loop --max 5
-```
 
 
 

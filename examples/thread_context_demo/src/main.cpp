@@ -17,8 +17,38 @@
 #include "a2l.hpp"    // for A2l generation application programming interface
 #include "xcplib.hpp" // for application programming interface
 
+// Option: Observe startup
+// #define OPTION_OBSERVE_STARTUP // Wait for XCP client to observe initialization (needs deterministic span and context creation!)
+
 #include "main.hpp"    // for OPTION_SIMULATE_WORK
 #include "sig_gen.hpp" // for signal_generator::SignalGenerator
+
+// Option: Poll latency histograms, one per signal generator
+// Each publish sends kHistogramBins * 4 bytes per histogram, the publish period `histogram_period_us` sets the data rate
+#define OPTION_LATENCY_HISTOGRAM // Create a latency histogram for the signal generator poll
+
+// Option: Large histograms for performance tests of the transmit path, 16384 bins (64 KByte) per histogram instead of 256 (1 KByte)
+// Needs jumbo frames for high data rates, up to 100 MByte/s with a Pi5, see README "Large measurement objects"
+// #define OPTION_LATENCY_HISTOGRAM_LARGE
+
+#ifdef OPTION_LATENCY_HISTOGRAM
+#ifdef OPTION_LATENCY_HISTOGRAM_LARGE
+constexpr uint32_t kHistogramBins = 16384;
+#ifdef OPTION_SIMULATE_WORK
+constexpr uint32_t kHistogramBinWidthNs = 1000; // 16.4 ms range
+#else
+constexpr uint32_t kHistogramBinWidthNs = 100; // 1.64 ms range
+#endif
+#else
+constexpr uint32_t kHistogramBins = 256;
+#ifdef OPTION_SIMULATE_WORK
+constexpr uint32_t kHistogramBinWidthNs = 64000; // 16.4 ms range
+#else
+constexpr uint32_t kHistogramBinWidthNs = 6400; // 1.64 ms range
+#endif
+#endif
+#include "histogram.hpp" // for histogram::Histogram
+#endif
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double k2Pi = (kPi * 2);
@@ -41,22 +71,15 @@ static void sleep_us(uint32_t us) {
 constexpr unsigned long kTimerSlackNs = 1;
 #endif
 
-// Main loop parameters
-struct MainloopParametersT {
-    uint32_t idle_sleep_us; // Sleep time of the main loop, when there are no samples (in us)
-};
-
 //-----------------------------------------------------------------------------------------------------
 // XCP
 
-// #define OPTION_OBSERVE_STARTUP // Wait for XCP client to observe initialization (needs deterministic span and context creation!)
-
 constexpr const char *OPTION_PROJECT_NAME = "thread_context_demo";
-constexpr const char OPTION_PROJECT_VERSION[] = "V200"; // Don't forget to increase version when something changed
+constexpr const char OPTION_PROJECT_VERSION[] = "V208"; // Don't forget to increase version when something changed
 constexpr bool OPTION_USE_TCP = false;
 constexpr uint8_t OPTION_SERVER_ADDR[] = {0, 0, 0, 0};
 constexpr uint16_t OPTION_SERVER_PORT = 5555;
-constexpr size_t OPTION_QUEUE_SIZE = (1024 * 4024);
+constexpr size_t OPTION_QUEUE_SIZE = (1024 * 4024); // 4 MByte transmit queue
 constexpr int OPTION_LOG_LEVEL = 4;
 constexpr uint8_t OPTION_XCP_MODE = (XCP_MODE_PERSISTENCE | XCP_MODE_LOCAL);
 constexpr uint8_t OPTION_A2L_MODE = (A2L_MODE_WRITE_ONCE | A2L_MODE_FINALIZE_ON_CONNECT | A2L_MODE_AUTO_GROUPS);
@@ -125,6 +148,15 @@ void wait_xcp() {
 
 //-----------------------------------------------------------------------------------------------------
 
+// Main loop parameters
+struct MainloopParametersT {
+    uint32_t idle_sleep_us; // Sleep time of the main loop, when there are no samples (in us)
+#ifdef OPTION_LATENCY_HISTOGRAM
+    uint32_t histogram_period_us; // Publish period of the poll latency histograms, 0 = every cycle of the main loop (in us)
+    uint8_t histogram_accumulate; // 1 = the histograms accumulate all samples, 0 = they are reset after each publish
+#endif
+};
+
 int main() {
 
     std::cout << "\nXCP on Ethernet telemetry_demo C++ demo\n" << std::endl;
@@ -152,6 +184,10 @@ int main() {
         // The signal generator instances are created in the span initialize and destroyed at the end of this block
         std::unique_ptr<signal_generator::SignalGenerator> signal_generator_1;
         std::unique_ptr<signal_generator::SignalGenerator> signal_generator_2;
+#ifdef OPTION_LATENCY_HISTOGRAM
+        std::unique_ptr<histogram::Histogram> latency_histogram_1;
+        std::unique_ptr<histogram::Histogram> latency_histogram_2;
+#endif
 
         // Initialize
         {
@@ -197,6 +233,12 @@ int main() {
             signal_generator_1 = std::make_unique<signal_generator::SignalGenerator>("SigGen1", &kSignalParameters1, 16);
             signal_generator_2 = std::make_unique<signal_generator::SignalGenerator>("SigGen2", &kSignalParameters2, 1);
 
+// Histograms of the poll latency (time from the calculation of a sample until the main loop polls it), each with its own event
+#ifdef OPTION_LATENCY_HISTOGRAM
+            latency_histogram_1 = std::make_unique<histogram::Histogram>("PollLatency1", kHistogramBins, kHistogramBinWidthNs);
+            latency_histogram_2 = std::make_unique<histogram::Histogram>("PollLatency2", kHistogramBins, kHistogramBinWidthNs);
+#endif
+
             SimulateWork(10000); // 10ms
         } // end of span 'initialize'
 
@@ -208,9 +250,18 @@ int main() {
 #else
             .idle_sleep_us = 100, // us  (Note: queue size of signal_generator_1 is 16, cycle time 25us)
 #endif
+#ifdef OPTION_LATENCY_HISTOGRAM
+            .histogram_period_us = 100000, // us, 2 x 1 KByte per period, 1.3 MByte/s with OPTION_LATENCY_HISTOGRAM_LARGE
+            .histogram_accumulate = 1,
+#endif
         };
         A2lCreateTypedef(MainloopParametersT, "Typedef for MainloopParametersT", //
-                         A2L_PARAMETER_COMPONENT(idle_sleep_us, "Main loop sleep time when there are no samples", "us", 0, 100000));
+#ifdef OPTION_LATENCY_HISTOGRAM
+                         A2L_PARAMETER_COMPONENT(histogram_period_us, "Publish period of the poll latency histograms, 0 = every cycle", "us", 0, 10000000), //
+                         A2L_PARAMETER_COMPONENT(histogram_accumulate, "1 = histograms accumulate, 0 = reset after each publish", "", 0, 1),
+#endif
+                         A2L_PARAMETER_COMPONENT(idle_sleep_us, "Main loop sleep time when there are no samples", "us", 0, 100000) //
+        );
         xcp::CalSeg<MainloopParametersT> mainloop_parameters("Mainloop", &kMainloopParameters);
         mainloop_parameters.CreateA2lTypedefInstance("MainloopParametersT", "Main loop parameters");
 
@@ -218,7 +269,8 @@ int main() {
         double channel1 = 0, channel2 = 0, channel_sum, channel_avg = 0; // Latest values of signal generator 1+2
 
         // Instrumentation
-        uint32_t next_seq1 = 0, next_seq2 = 0; // Expected sequence number of the next sample
+        uint32_t next_seq1 = 0, next_seq2 = 0;  // Expected sequence number of the next sample
+        uint64_t histogram_publish_time_ns = 0; // Time of the last publish of the histograms
 
         // Start the signal generators one after the other (the slower signal_generator_2 first)
         // Start() returns after the first cycle of the task, the events of SigGen2 are then created before those of SigGen1,
@@ -249,7 +301,11 @@ int main() {
                             pending = true;
 
                             // Instrumentation
-                            uint32_t latency1 = static_cast<uint32_t>(clockGetMonotonicUs() - sample->time_us);
+                            uint64_t latency1_ns = clockGetMonotonicNs() - sample->time_ns;
+#ifdef OPTION_LATENCY_HISTOGRAM
+                            latency_histogram_1->AddSample(latency1_ns);
+#endif
+                            uint32_t latency1 = static_cast<uint32_t>(latency1_ns / 1000);
                             uint32_t dropped1 = sample->seq - next_seq1;
                             next_seq1 = sample->seq + 1;
                             DaqEventCtxVar(sample1, // context='Mainloop', span='get_channel1'                                                                           //
@@ -268,7 +324,11 @@ int main() {
                             pending = true;
 
                             // Instrumentation
-                            uint32_t latency2 = static_cast<uint32_t>(clockGetMonotonicUs() - sample->time_us);
+                            uint64_t latency2_ns = clockGetMonotonicNs() - sample->time_ns;
+#ifdef OPTION_LATENCY_HISTOGRAM
+                            latency_histogram_2->AddSample(latency2_ns);
+#endif
+                            uint32_t latency2 = static_cast<uint32_t>(latency2_ns / 1000);
                             uint32_t dropped2 = sample->seq - next_seq2;
                             next_seq2 = sample->seq + 1;
                             DaqEventCtxVar(sample2, // context='Mainloop', span='get_channel2'                                                                           //
@@ -304,6 +364,25 @@ int main() {
                 );
 
             } // end of span 'analyze'
+
+// Publish the poll latency histograms with the period histogram_period_us, a large amount of data with a low event rate
+// The histograms are written and published by this thread only, each published histogram is consistent
+#ifdef OPTION_LATENCY_HISTOGRAM
+            {
+                auto p = mainloop_parameters.lock();
+                uint64_t now_ns = clockGetMonotonicNs();
+                if (now_ns - histogram_publish_time_ns >= static_cast<uint64_t>(p->histogram_period_us) * 1000) {
+                    DaqSpan(publish_histograms);
+                    histogram_publish_time_ns = now_ns;
+                    latency_histogram_1->Publish();
+                    latency_histogram_2->Publish();
+                    if (!p->histogram_accumulate) {
+                        latency_histogram_1->Reset();
+                        latency_histogram_2->Reset();
+                    }
+                }
+            }
+#endif
 
             // Both queues were empty, sleep
             sleep_us(mainloop_parameters.lock()->idle_sleep_us);
