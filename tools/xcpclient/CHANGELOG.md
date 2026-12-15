@@ -32,6 +32,7 @@ xcpclient library:
 - `set_udp_recv_buffer_size`: the receive buffer the UDP socket of the next connect asks for (default 8 MiB).
 - `ValueStore::set_last`: the last sample of a DAQ list set from outside the receive task.
 - `XcpMeasurementInfo.labels`: the labels of an enum conversion (`COMPU_VTAB`), `None` for other objects.
+- `Session::reset_parameters`: resets all calibration segments except the EPK segment to their default values by copying the default page to the working page (`COPY_CAL_PAGE`, `XcpClient::copy_cal_page`, `XcpClient::reset_calibration_segments`). Nothing is reset when the XCP access of a segment is on the default page; a target without calibration pages gives an error. `--test` checks it with `params.counter_max`.
 - The registry crate `xcp_registry` 0.2.3 from crates.io (was 0.1).
 - `tools/` is one Cargo workspace (`xcpclient`, `bintool`): a build in `tools/xcpclient` uses `tools/Cargo.lock` and writes its binary to `tools/target/<debug|release>/xcpclient`. `cargo install --path tools/xcpclient` works as before.
 

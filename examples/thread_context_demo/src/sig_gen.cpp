@@ -237,8 +237,9 @@ void SignalGenerator::Task() {
 
             // Publish the sample for Poll() called from another thread, count dropped samples
             // Context propagation: The sample carries the span context of the current span 'task', Poll() links its span 'poll' to it
-            uint64_t time_us = clockGetMonotonicUs();
-            if (!queue_.Push(SampleT{value_, time_us, seq_++, xcp::CaptureSpanLink()})) {
+            uint64_t time_ns = clockGetMonotonicNs();
+            uint64_t time_us = time_ns / 1000; // Measured below
+            if (!queue_.Push(SampleT{value_, time_ns, seq_++, xcp::CaptureSpanLink()})) {
                 overflows_++;
             }
             uint32_t queue_level = queue_.Count();

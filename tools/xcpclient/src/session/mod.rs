@@ -862,6 +862,16 @@ impl Session {
         Ok(self.xcp_client.load_calibration_segments_from_file(&path).await?)
     }
 
+    /// Reset all calibration parameters to their default values: the default page of each calibration segment is copied to its
+    /// working page (COPY_CAL_PAGE), the EPK segment is left out. The XCP access of every segment must be on the working page.
+    /// Returns the number of segments reset
+    pub async fn reset_parameters(&mut self) -> crate::Result<usize> {
+        if !self.xcp_client.is_connected() {
+            return Err(crate::Error::NotConnected);
+        }
+        Ok(self.xcp_client.reset_calibration_segments().await?)
+    }
+
     //------------------------------------------------------------------------
     // Measurement
 
@@ -1074,5 +1084,12 @@ mod tests {
         let e = session.start_measurement_with(Vec::new(), &MeasurementOptions::default(), Vec::new()).await.unwrap_err();
         assert!(matches!(e, crate::Error::NothingToMeasure));
         assert!(!session.is_measuring());
+    }
+
+    // The reset of the parameters needs a connection
+    #[tokio::test]
+    async fn test_reset_parameters_not_connected() {
+        let mut session = Session::new(TransportProtocol::Udp, "127.0.0.1:5555".parse().unwrap());
+        assert!(matches!(session.reset_parameters().await, Err(crate::Error::NotConnected)));
     }
 }

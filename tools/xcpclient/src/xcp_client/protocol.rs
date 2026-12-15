@@ -62,6 +62,21 @@ impl XcpClient {
         Ok(())
     }
 
+    /// Copy a calibration page to another (COPY_CAL_PAGE)
+    /// XCPlite supports only the copy of the default page to the working page of the same segment
+    pub async fn copy_cal_page(&mut self, src_segment: u8, src_page: u8, dst_segment: u8, dst_page: u8) -> Result<(), Box<dyn Error>> {
+        self.send_command(
+            XcpCommandBuilder::new(CC_COPY_CAL_PAGE)
+                .add_u8(src_segment)
+                .add_u8(src_page)
+                .add_u8(dst_segment)
+                .add_u8(dst_page)
+                .build(),
+        )
+        .await?;
+        Ok(())
+    }
+
     //------------------------------------------------------------------------
     // XCP memory access services (calibration and polling of measurement values)
 

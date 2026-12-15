@@ -46,6 +46,16 @@ pub struct XcpParameterInfo {
     pub conversion: A2lConversion,
 }
 
+/// An unknown command error of the calibration page commands becomes an explanation, other errors stay as they are
+fn cal_pages_unsupported(e: Box<dyn Error>) -> Box<dyn Error> {
+    match e.downcast_ref::<XcpError>() {
+        Some(x) if x.get_error_code() == CRC_CMD_UNKNOWN => {
+            "The target does not support calibration pages (GET_CAL_PAGE, COPY_CAL_PAGE), its calibration segments can not be reset to their default values".into()
+        }
+        _ => e,
+    }
+}
+
 /// The calibration object (CHARACTERISTIC or AXIS_PTS) of this name in the registry
 fn calibration_instance<'a>(registry: &'a xcp_registry::Registry, name: &str) -> Option<&'a xcp_registry::McInstance> {
     registry
@@ -325,6 +335,46 @@ impl XcpClient {
         }
 
         Ok(())
+    }
+
+    /// Reset all calibration segments to their default values: copy the default page to the working page (COPY_CAL_PAGE)
+    /// The EPK segment is skipped. The XCP access of every segment must be on the working page, otherwise nothing is reset.
+    /// Returns the number of segments reset
+    pub async fn reset_calibration_segments(&mut self) -> Result<usize, Box<dyn Error>> {
+        let segments = self
+            .registry()?
+            .cal_seg_list
+            .0
+            .iter()
+            .filter(|cal_seg| cal_seg.get_name() != "epk")
+            .filter_map(|cal_seg| cal_seg.get_number().map(|number| (number, cal_seg.get_name().to_string())))
+            .collect::<Vec<(u8, String)>>();
+
+        // Check all segments first, a refused segment must not leave the others already reset
+        for (number, name) in &segments {
+            let xcp_page = self.get_xcp_page(*number).await.map_err(cal_pages_unsupported)?;
+            if xcp_page != CAL_PAGE_WORKING {
+                return Err(format!("Calibration segment {name}: XCP access is on the default page, set it to the working page first").into());
+            }
+        }
+        for (number, name) in &segments {
+            info!("Reset calibration segment {} (number={}) to its default values", name, number);
+            self.copy_cal_page(*number, CAL_PAGE_DEFAULT, *number, CAL_PAGE_WORKING)
+                .await
+                .map_err(cal_pages_unsupported)?;
+        }
+
+        // The values of the calibration objects created before are uploaded again
+        for i in 0..self.calibration_object_list.len() {
+            let (addr, ext, size) = {
+                let o = &self.calibration_object_list[i];
+                (o.a2l_addr.addr, o.a2l_addr.ext, o.get_type.size)
+            };
+            let resp = self.short_upload(addr, ext, size as u8).await?;
+            self.calibration_object_list[i].set_value(&resp[1..=size]);
+        }
+
+        Ok(segments.len())
     }
 
     //---------------------------------------------------------------------------------
@@ -619,6 +669,26 @@ mod tests {
         assert!(client.start_measurement().await.is_err());
         assert!(client.stop_measurement().await.is_err());
         assert!(client.disconnect().await.is_ok());
+    }
+
+    // The reset of the calibration segments needs a registry and a connection, the EPK segment alone needs no command
+    #[tokio::test]
+    async fn reset_calibration_segments_without_connection_fails() {
+        let addr: SocketAddr = "127.0.0.1:5555".parse().unwrap();
+        let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
+        assert!(client.reset_calibration_segments().await.is_err());
+
+        let mut reg = Registry::new();
+        reg.cal_seg_list.add_cal_seg_by_addr("epk".to_string(), Some(0), 0, 0x80000000, 8).unwrap();
+        let mut client = new_client(reg);
+        assert_eq!(client.reset_calibration_segments().await.unwrap(), 0);
+
+        let mut reg = Registry::new();
+        reg.cal_seg_list.add_cal_seg_by_addr("epk".to_string(), Some(0), 0, 0x80000000, 8).unwrap();
+        reg.cal_seg_list.add_cal_seg_by_addr("params".to_string(), Some(1), 0, 0x80010000, 8).unwrap();
+        let mut client = new_client(reg);
+        let e = client.reset_calibration_segments().await.unwrap_err();
+        assert_eq!(e.downcast_ref::<XcpError>().map(|e| e.get_error_code()), Some(ERROR_NOT_CONNECTED));
     }
 
     // HEX loader regressions: cargo test xcp_client::cal::tests::load_hex

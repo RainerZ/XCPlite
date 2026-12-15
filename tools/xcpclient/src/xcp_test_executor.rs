@@ -522,6 +522,7 @@ async fn test_calibration(xcp_client: &mut XcpClient) -> bool {
             error!("params.counter_max value from FLASH not as expected, read {}", v);
             return false;
         }
+        let flash_counter_max = v;
 
         // Set ECU page to FLASH
         xcp_client.set_ecu_page(1).await.unwrap();
@@ -545,6 +546,31 @@ async fn test_calibration(xcp_client: &mut XcpClient) -> bool {
         // Reset
         xcp_client.set_ecu_page(0).await.unwrap();
         info!("Set ECU page to RAM");
+
+        // Reset all calibration segments to their default values (COPY_CAL_PAGE), refused while the XCP page is FLASH
+        let other_counter_max = if flash_counter_max == 1024 { 512 } else { 1024 };
+        xcp_client.set_value_u64(counter_max, other_counter_max).await.unwrap();
+        xcp_client.set_xcp_page(1).await.unwrap();
+        if xcp_client.reset_calibration_segments().await.is_ok() {
+            error!("Reset of the calibration segments not refused with XCP page FLASH");
+            return false;
+        }
+        xcp_client.set_xcp_page(0).await.unwrap();
+        match xcp_client.reset_calibration_segments().await {
+            Ok(n) => info!("{} calibration segments reset to their default values", n),
+            Err(e) => {
+                error!("Reset of the calibration segments failed: {}", e);
+                return false;
+            }
+        }
+        // The cached value must be uploaded again by the reset
+        v = xcp_client.get_value_u64(counter_max);
+        info!("RAM counter_max={} after reset", v);
+        if v != flash_counter_max {
+            error!("params.counter_max after reset is {}, expected the default value {}", v, flash_counter_max);
+            return false;
+        }
+
         xcp_client.set_value_u64(counter_max, 1024).await.unwrap();
     } // counter_max calibration test
 

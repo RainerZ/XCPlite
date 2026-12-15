@@ -7,12 +7,21 @@ The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG
 
 ## [V2.5.0] (unreleased)
 
+
+## [V2.4.5] (RainerZ/dev-2.4.5)
+
 - xcpclient 4.3.0, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
-- Experimental VLSD DAQ lists, non-standard XCP extension, see [docs/VLSD.md](docs/VLSD.md). Driver version 0x25 in `GET_COMM_MODE_INFO` signals VLSD support. 
 - `tools/` is one Cargo workspace (`xcpclient`, `bintool`): one `tools/Cargo.lock`, binaries in `tools/target/<debug|release>/`. bintool on edition 2024 and thiserror 2.
 - The Rust tools `xcpclient` and `bintool` are licensed under MIT OR Apache-2.0 (was MIT), with `LICENSE-MIT` and `LICENSE-APACHE` in their folders; the C/C++ library and tools stay MIT.
 - `build.sh`: the Rust tools can be built and installed one by one, targets `xcpclient`, `bintool` (e.g. `./build.sh xcpclient cargo_install`); `rust_tools` selects both. `build.sh` runs cargo itself; with Rust tools only, CMake and the C library are skipped.
 - `thread_context_demo`: signal types `UNIFORM_NOISE` (in [-1, +1]) and `GAUSSIAN_NOISE` (standard deviation 1/3), scaled by `ampl` plus `offset`; the noise generator of each signal generator is seeded from its instance name, the same sequence in every run.
+- `thread_context_demo`: new class `histogram::Histogram` (`histogram.hpp/.cpp`), linear time histogram with a runtime number of bins on the heap, registers itself in the A2L file with its own event (`<name>.bins`, `.count`, `.overflow`, `.max_ns`, `.mean_ns`, `.bin_width_ns`). The main loop counts the poll latency of each sample (now with ns resolution) in the histograms `PollLatency1` and `PollLatency2` (256 bins, 1 KByte each; 16384 bins, 64 KByte each with `OPTION_LATENCY_HISTOGRAM_LARGE` for performance tests) and publishes them with the calibratable period `Mainloop.histogram_period_us`, for scenarios with large measurement objects and high data rates at a low event rate. `Mainloop.histogram_accumulate` 0 resets them after each publish. Demo version V208, new README section "Large measurement objects".
+
+
+## [V2.4.4]
+
+- Fix unaligned source reads in XcpWriteMta (#149)
+- Bugfix queue64f (#157)
 
 
 ## [V2.4.3]
