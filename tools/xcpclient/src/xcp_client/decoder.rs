@@ -165,6 +165,8 @@ impl XcpDaqList {
 ///
 /// Precondition: Every timestamp is within half the 32 bit range (2.147s with 1ns ticks) of the newest timestamp seen before.
 /// So at least one sample of any DAQ list is needed in this time, a DAQ list on its own may be silent for any time.
+/// With the target's clock as reference (`set_reference`, the DAQ decoder does this) no sample is needed: every timestamp is within
+/// this time of the clock.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DaqTimestampExtender {
     reference: u64,
@@ -178,16 +180,24 @@ impl DaqTimestampExtender {
 
     /// Extend a 32 bit raw timestamp to 64 bit
     pub fn extend(&mut self, timestamp_raw: u32) -> u64 {
+        let t = self.nearest(timestamp_raw);
+        self.reference = self.reference.max(t);
+        t
+    }
+
+    /// The 64 bit timestamp nearest to the reference, which stays
+    pub(crate) fn nearest(&self, timestamp_raw: u32) -> u64 {
         let delta = timestamp_raw.wrapping_sub(self.reference as u32) as i32;
-        let t = if delta >= 0 {
+        if delta >= 0 {
             self.reference + delta as u64
         } else {
             self.reference.saturating_sub(delta.unsigned_abs() as u64)
-        };
-        if t > self.reference {
-            self.reference = t;
         }
-        t
+    }
+
+    /// Set the reference to the target's clock
+    pub(crate) fn set_reference(&mut self, clock: u64) {
+        self.reference = clock;
     }
 }
 
@@ -321,6 +331,10 @@ pub trait XcpDaqDecoder {
     /// next packet (hand over data collected for another thread). Default: nothing
     fn tick(&mut self) {}
 
+    /// The target's DAQ clock in raw ticks, 64 bit or only its lower 32 bits, and the local time the command GET_DAQ_CLOCK was sent
+    /// Called while DAQ runs, about once a second if the application checks the connection. Default: nothing
+    fn clock(&mut self, _sent: std::time::Instant, _ticks: u64, _is_64bit: bool) {}
+
     /// Set measurement timestamp resolution in ns per raw timestamp tick and DAQ header size (2 (ODTB/DAQB or 4 (ODTB,_,DAQW))
     fn set_daq_properties(&mut self, timestamp_resolution: u64, daq_header_size: u8);
 
@@ -334,7 +348,8 @@ pub trait XcpDaqDecoder {
         0
     }
 
-    /// Get the number of lost DAQ packets, from the gaps of the transport layer counter
+    /// Get the number of lost DAQ packets, from the gaps of the transport layer counter; a decoder may estimate the multiples of
+    /// 65536 its 16 bits do not show
     fn get_lost_count(&self) -> usize {
         0
     }

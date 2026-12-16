@@ -33,6 +33,14 @@ const UDP_RECV_BUFFER_SIZE_MIN: usize = 256 * 1024;
 // While DAQ runs, the receive task calls the DAQ decoder's tick this often, also when no packet arrives (XcpDaqDecoder::tick)
 const DAQ_TICK: std::time::Duration = std::time::Duration::from_millis(10);
 
+// A command for the DAQ clock refused by the XCP server, both are optional in XCP. Other errors (timeout) stay as they are
+fn clock_required(command: &str, e: Box<dyn Error>) -> Box<dyn Error> {
+    match e.downcast_ref::<XcpError>().map(|e| e.get_error_code()) {
+        Some(CRC_CMD_UNKNOWN | CRC_CMD_SYNTAX | CRC_OUT_OF_RANGE) => unsupported_server(&format!("{command} with the extended format is required ({e})")),
+        _ => e,
+    }
+}
+
 /// Minimum length of the positive response to a command, as far as the client reads the response without checking its length
 fn min_response_len(cmd_bytes: &[u8]) -> usize {
     match cmd_bytes[4] {
@@ -469,8 +477,9 @@ impl XcpClient {
                 .map_err(|_| Box::new(XcpError::new(ERROR_TASK_TERMINATED, CC_CONNECT)) as Box<dyn Error>)?;
         }
 
-        // Initialize DAQ clock
-        self.time_correlation_properties().await?; // Set 64 bit response format for GET_DAQ_CLOCK
+        // Initialize DAQ clock: the extended response format (64 bit clock) and GET_DAQ_CLOCK are required
+        self.time_correlation_properties().await.map_err(|e| clock_required("TIME_CORRELATION_PROPERTIES", e))?;
+        self.get_daq_clock_raw().await.map_err(|e| clock_required("GET_DAQ_CLOCK", e))?;
         self.timestamp_resolution_ns = self.get_daq_resolution_info().await?;
 
         // Set the DAQ decoder

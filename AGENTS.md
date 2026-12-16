@@ -149,6 +149,12 @@ Not supported on Windows.
 
 The generator reads ELF files only. Executables built on macOS are Mach-O and carry no DWARF (the linker leaves it in the `.o` files / `.dSYM`), so `xcpclient` rejects them with an explicit "macOS is not supported" error and exit status 1 — A2L files for native `no_a2l`/`rtos` builds (`no_a2l_demo*`, `freertos_emu_demo`) must be generated from a Linux build, which is what those examples' `create_a2l.sh` scripts do via a remote build on a Linux target. Cross-compiled embedded firmware is ELF regardless of the host, so `freertos_esp32_demo/create_a2l.sh` runs locally on macOS against the PlatformIO `firmware.elf`.
 
+### Scope of `xcpclient` (`tools/xcpclient/`)
+
+xcpclient is the supporting library and tool for XCPlite, not a generic XCP client. It works with many modern XCP servers, but it may require what XCPlite provides, even if it is optional in XCP: do not add fallbacks for servers without it, refuse them at connect with a clear message (`unsupported_server`). Required are, among others, 32 bit fixed DAQ timestamps, `TIME_CORRELATION_PROPERTIES` with the extended format and `GET_DAQ_CLOCK`.
+
+`GET_DAQ_CLOCK` replaces `GET_STATUS` as alive check while measuring (`Session::check_connection`, once a second): the 32 bit DAQ timestamps are extended to the 64 bit value nearest to the target's clock. This needs a receive task which never stands still for 2 s; if it does, the computer is not suitable (found on a Raspberry Pi with an SD card) and it is logged as an error, not worked around.
+
 ### Shared-memory (SHM) multi-application mode (`docs/SHM.md`)
 
 `shm` configuration lets multiple independent OS processes share one transmit queue and XCP server state via POSIX shared memory; exactly one process is elected XCP server/leader (`XCP_MODE_SHM_AUTO`) or forced (`XCP_MODE_SHM_SERVER`). Binary persistence (`.bin` file) is mandatory in this mode since it's how the shared state (event/calseg numbering, application list) is bootstrapped and kept stable across process restarts. `shmtool` inspects/clears SHM state; `xcpdaemon` is a standalone XCP-on-Ethernet server that attaches to SHM-instrumented applications.

@@ -35,6 +35,10 @@
 //   A writer whose start fails cancels the measurement start (error). A writer which fails later is stopped, the others go on.
 
 use std::io;
+use std::time::{Duration, Instant};
+
+mod loss;
+use loss::LossEstimator;
 
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
@@ -94,7 +98,7 @@ pub struct DaqSample<'a> {
     pub daq: u16,
     /// DAQ list
     pub daq_list: &'a XcpDaqList,
-    /// Packets lost before this one (transport layer counter)
+    /// Packets lost before this one (transport layer counter; 65536 and more estimated, module loss)
     pub lost: u32,
     /// 64 bit timestamp in raw ticks, extended from the 32 bit raw timestamp in the packet
     pub timestamp: u64,
@@ -143,6 +147,12 @@ pub trait DaqWriter: Send {
 //--------------------------------------------------------------------------------------------------------------------------------------------------
 // DaqDecoder
 
+/// The target's clock is not followed any more when its last value is older, the clocks drift apart
+const CLOCK_VALID: Duration = Duration::from_secs(60);
+/// A receive task which stands still for this time is an error: data is lost, and a 32 bit timestamp with 1 ns ticks is unique only
+/// within 2.147 s of the target's clock
+const MAX_STALL: Duration = Duration::from_secs(2);
+
 /// Receives the DAQ packets from the XCP client and hands them to the writers
 pub(crate) struct DaqDecoder {
     writers: Vec<Box<dyn DaqWriter>>,
@@ -151,7 +161,11 @@ pub(crate) struct DaqDecoder {
     header_size: u8,
     event_count: usize,
     byte_count: usize,
-    lost_count: usize,                        // DAQ packets lost, from the gaps of the transport layer counter
+    lost_count: usize,                        // DAQ packets lost, from the gaps of the transport layer counter and their time
+    loss: LossEstimator,                      // Packets lost in a gap of 65536 packets or more
+    gap_lost: u64,                            // Packets lost since the last timestamp, by the transport layer counter
+    clock: Option<(Instant, u64)>,            // The target's clock in raw ticks and when it was asked for, None before the first answer
+    last_tick: Option<Instant>,               // To detect a receive task which stands still
     packet_count: usize,                      // DAQ packets received
     dropped_count: usize,                     // Incomplete samples of DAQ lists with more than one ODT dropped
     assembly: Vec<Option<DaqAssembly>>,       // Sample of each DAQ list with more than one ODT, which is being reassembled
@@ -170,6 +184,10 @@ impl DaqDecoder {
             event_count: 0,
             byte_count: 0,
             lost_count: 0,
+            loss: LossEstimator::default(),
+            gap_lost: 0,
+            clock: None,
+            last_tick: None,
             packet_count: 0,
             dropped_count: 0,
             assembly: Vec::new(),
@@ -190,6 +208,17 @@ impl DaqDecoder {
         self.layout
             .as_ref()
             .map_or((0, 0), |layout| (layout.daq_lists.iter().map(|d| d.entries.len()).sum(), layout.daq_lists.len()))
+    }
+
+    // Place the 32 bit timestamps at the target's clock now, not at the newest timestamp: no sample is needed every 2.147 s
+    fn follow_clock(&mut self, now: Instant) {
+        if let Some((at, ticks)) = self.clock {
+            let elapsed = now.saturating_duration_since(at);
+            if elapsed <= CLOCK_VALID {
+                let elapsed = elapsed.as_nanos() as u64 / self.timestamp_resolution;
+                self.timestamp_extender.set_reference(ticks + elapsed);
+            }
+        }
     }
 
     // Parse the DAQ header, returns DAQ list number and ODT number
@@ -248,6 +277,10 @@ impl XcpDaqDecoder for DaqDecoder {
         self.dropped_count = 0;
         self.assembly = (0..layout.daq_lists.len()).map(|_| None).collect();
         self.timestamp_extender = DaqTimestampExtender::new(timestamp);
+        self.loss = LossEstimator::new(self.last_timestamp_ns);
+        self.gap_lost = 0;
+        self.clock = None;
+        self.last_tick = None;
         let start_ns = self.last_timestamp_ns;
         // All writers are checked before the first one is started, it may create its file
         let vlsd = layout.daq_lists.iter().any(|d| d.vlsd.is_some());
@@ -270,16 +303,35 @@ impl XcpDaqDecoder for DaqDecoder {
     // Tick of the receive task
     fn tick(&mut self) {
         if self.layout.is_some() {
+            let now = Instant::now();
+            if let Some(stall) = self.last_tick.map(|t| now.saturating_duration_since(t)).filter(|&d| d >= MAX_STALL) {
+                error!(
+                    "The receive task stood still for {:.1} s: DAQ packets are lost, their number and the timestamps may be wrong. This computer or its disk is too slow",
+                    stall.as_secs_f64()
+                );
+            }
+            self.last_tick = Some(now);
+            self.follow_clock(now);
+            self.loss.tick(self.last_timestamp_ns, (self.packet_count + self.lost_count) as u64);
             for_each_writer(&mut self.writers, |w| w.tick());
         }
     }
 
+    // The target's clock
+    fn clock(&mut self, sent: Instant, ticks: u64, is_64bit: bool) {
+        // A 32 bit clock is extended like a timestamp
+        let ticks = if is_64bit { ticks } else { self.timestamp_extender.nearest(ticks as u32) };
+        self.clock = Some((sent, ticks));
+        self.follow_clock(Instant::now());
+    }
+
     // DAQ packet
-    fn decode(&mut self, lost: u32, buf: &[u8]) {
+    fn decode(&mut self, mut lost: u32, buf: &[u8]) {
         let Some(layout) = &self.layout else {
             return;
         };
         self.lost_count += lost as usize;
+        self.gap_lost += lost as u64;
 
         // Only DAQ lists and ODTs of the measurement setup are expected, ignore anything else
         let odt_count = |daq: u16| {
@@ -346,9 +398,25 @@ impl XcpDaqDecoder for DaqDecoder {
             let timestamp_raw = u32::from_le_bytes([ts[0], ts[1], ts[2], ts[3]]);
 
             // Extend to a 64 bit timestamp
-            // The extension uses the newest timestamp of all DAQ lists as reference, the order is checked for each DAQ list on its own
+            // The extension uses one reference for all DAQ lists, the order is checked for each DAQ list on its own
             let t_last = self.daq_timestamp[daq as usize];
             let t = self.timestamp_extender.extend(timestamp_raw);
+            // The first timestamp after a gap tells how long it was and how many packets were lost
+            let counted = std::mem::take(&mut self.gap_lost);
+            if counted > 0 {
+                let packets = (self.packet_count - 1 + self.lost_count) as u64 - counted;
+                let (from_ns, to_ns) = (self.last_timestamp_ns, t * self.timestamp_resolution);
+                let missed = self.loss.missed(from_ns, to_ns, counted, packets);
+                if missed > 0 {
+                    warn!(
+                        "About {} DAQ packets lost in a gap of {:.3} s",
+                        counted + missed,
+                        to_ns.saturating_sub(from_ns) as f64 * 1e-9
+                    );
+                    self.lost_count += missed as usize;
+                    lost = lost.saturating_add(missed as u32);
+                }
+            }
             if t < t_last {
                 warn!("Timestamp of daq {} declining {} -> {}", daq, t_last, t);
             }
@@ -532,6 +600,61 @@ mod tests {
         // A new measurement resets the lost count
         d.start(vec![daq_list()], 0).unwrap();
         assert_eq!(d.get_lost_count(), 0);
+    }
+
+    #[test]
+    fn test_daq_decoder_gap_above_the_counter_range() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut d = DaqDecoder::new();
+        d.set_daq_properties(1, 4);
+        d.set_writers(vec![Box::new(Recorder {
+            log: Arc::clone(&log),
+            fail_after: None,
+        })]);
+        d.start(vec![daq_list()], 0).unwrap();
+        // A packet every 20 us for 1.2 s
+        let mut t = 0u32;
+        for i in 0..60_000 {
+            t += 20_000;
+            d.decode(0, &packet(t, 1));
+            if i % 500 == 0 {
+                d.tick();
+            }
+        }
+        // 2 s without packets: the counter shows 100000 modulo 65536. The first packet after it has no timestamp
+        let lost = 100_000u32;
+        t += lost * 20_000;
+        d.decode(lost % 65536, &[0, 0xAA, 9, 0]);
+        assert_eq!(d.get_lost_count(), lost as usize % 65536);
+        d.decode(0, &packet(t + 20_000, 2));
+        assert_eq!(d.get_lost_count(), lost as usize);
+        assert_eq!(log.lock().unwrap().last().unwrap(), &format!("write 0 {} {} 12 2", 65536, t + 20_000));
+        d.decode(0, &packet(t + 40_000, 3));
+        assert_eq!(d.get_lost_count(), lost as usize);
+    }
+
+    // Events slower than half the 32 bit range: the timestamps follow the target's clock
+    #[test]
+    fn test_daq_decoder_slow_event() {
+        const S: u64 = 1_000_000_000;
+        for is_64bit in [true, false] {
+            let mut d = DaqDecoder::new();
+            d.set_daq_properties(1, 4);
+            let start = 0x12_F000_0000u64;
+            d.start(vec![daq_list()], start).unwrap();
+            let mut t = start;
+            for period in [3 * S, 5 * S, 7 * S, 30 * S] {
+                // The clock once a second, as an answer to a command sent now
+                for _ in 0..period / S {
+                    t += S;
+                    let clock = if is_64bit { t } else { t & 0xFFFF_FFFF };
+                    d.clock(Instant::now(), clock, is_64bit);
+                }
+                // The sample waited for 100 ms
+                d.decode(0, &packet((t - S / 10) as u32, 1));
+                assert_eq!(d.daq_timestamp[0], t - S / 10, "period {period} ns, 64 bit {is_64bit}");
+            }
+        }
     }
 
     #[test]

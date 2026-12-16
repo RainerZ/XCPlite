@@ -497,9 +497,19 @@ impl Session {
         self.xcp_client.get_registry()
     }
 
-    /// Check that the XCP server still responds (GET_STATUS)
+    /// Check that the XCP server still responds: GET_STATUS, while measuring GET_DAQ_CLOCK
+    ///
+    /// Call it about once a second while measuring: the timestamps then follow the clock of the target. Without it, they are right as
+    /// long as any event of the measurement comes at least every 2.147 s (with 1 ns ticks).
     pub async fn check_connection(&mut self) -> bool {
-        self.xcp_client.is_connected() && self.xcp_client.get_status().await.is_ok()
+        if !self.xcp_client.is_connected() {
+            return false;
+        }
+        if self.is_measuring() {
+            self.xcp_client.update_daq_clock().await.is_ok()
+        } else {
+            self.xcp_client.get_status().await.is_ok()
+        }
     }
 
     /// Name of the target ECU from GET_ID, empty if not connected

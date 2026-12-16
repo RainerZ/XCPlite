@@ -670,7 +670,7 @@ impl XcpClient {
         self.prepare_selected_daq_lists().await?;
 
         // Reset the DAQ decoder and set measurement start time
-        let daq_clock = self.get_daq_clock_raw().await?;
+        let (daq_clock, _) = self.get_daq_clock_raw().await?;
         let (Some(daq_decoder), Some(tx_task_control)) = (self.daq_decoder.as_ref(), self.tx_task_control.as_ref()) else {
             return Err(Box::new(XcpError::new(ERROR_NOT_CONNECTED, CC_START_STOP_SYNCH)) as Box<dyn Error>);
         };

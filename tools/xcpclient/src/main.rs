@@ -670,6 +670,10 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
                         }
                         last = Some(now);
                     }
+                    // The timestamps follow the clock of the target
+                    if !session.check_connection().await {
+                        warn!("Measurement: the target does not answer");
+                    }
                 }
                 _ = async {
                     match deadline {

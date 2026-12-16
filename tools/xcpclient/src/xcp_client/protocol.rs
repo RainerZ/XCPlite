@@ -460,8 +460,8 @@ impl XcpClient {
         Ok(timestamp_resolution_ns)
     }
 
-    // Get DAQ clock raw value in ticks of timestamp_resolution ns
-    pub(super) async fn get_daq_clock_raw(&mut self) -> Result<u64, Box<dyn Error>> {
+    // Get DAQ clock raw value in ticks of timestamp_resolution ns, and whether it has 64 bits or only the lower 32
+    pub(super) async fn get_daq_clock_raw(&mut self) -> Result<(u64, bool), Box<dyn Error>> {
         let data = self.send_command(XcpCommandBuilder::new(CC_GET_DAQ_CLOCK).build()).await?;
         let mut c = Cursor::new(&data[2..]);
 
@@ -484,12 +484,22 @@ impl XcpClient {
         };
 
         trace!("GET_DAQ_CLOCK trigger_info=0x{:2X}, payload_fmt=0x{:2X} time={}", trigger_info, payload_fmt, timestamp64);
-        Ok(timestamp64)
+        Ok((timestamp64, payload_fmt == 2))
+    }
+
+    /// GET_DAQ_CLOCK while DAQ runs: checks that the XCP server still responds and gives its clock to the DAQ decoder, which needs it
+    /// to extend the 32 bit timestamps of events slower than half their range (2.147 s with 1 ns ticks)
+    pub async fn update_daq_clock(&mut self) -> Result<(), Box<dyn Error>> {
+        let (ticks, is_64bit) = self.get_daq_clock_raw().await?;
+        if let (Some(sent), Some(daq_decoder)) = (self.cmd_send_time, self.daq_decoder.as_ref()) {
+            daq_decoder.lock().clock(sent.into_std(), ticks, is_64bit);
+        }
+        Ok(())
     }
 
     /// Get DAQ clock in ns
     pub async fn get_daq_clock(&mut self) -> Result<u64, Box<dyn Error>> {
-        let timestamp64 = self.get_daq_clock_raw().await?;
+        let (timestamp64, _) = self.get_daq_clock_raw().await?;
         let timestamp_ns = timestamp64 * self.timestamp_resolution_ns;
         Ok(timestamp_ns)
     }
