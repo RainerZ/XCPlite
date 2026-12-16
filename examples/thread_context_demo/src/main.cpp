@@ -27,25 +27,12 @@
 // Each publish sends kHistogramBins * 4 bytes per histogram, the publish period `histogram_period_us` sets the data rate
 #define OPTION_LATENCY_HISTOGRAM // Create a latency histogram for the signal generator poll
 
-// Option: Large histograms for performance tests of the transmit path, 16384 bins (64 KByte) per histogram instead of 256 (1 KByte)
-// Needs jumbo frames for high data rates, up to 100 MByte/s with a Pi5, see README "Large measurement objects"
-// #define OPTION_LATENCY_HISTOGRAM_LARGE
-
 #ifdef OPTION_LATENCY_HISTOGRAM
-#ifdef OPTION_LATENCY_HISTOGRAM_LARGE
-constexpr uint32_t kHistogramBins = 16384;
-#ifdef OPTION_SIMULATE_WORK
-constexpr uint32_t kHistogramBinWidthNs = 1000; // 16.4 ms range
-#else
-constexpr uint32_t kHistogramBinWidthNs = 100; // 1.64 ms range
-#endif
-#else
 constexpr uint32_t kHistogramBins = 256;
 #ifdef OPTION_SIMULATE_WORK
-constexpr uint32_t kHistogramBinWidthNs = 64000; // 16.4 ms range
+constexpr uint32_t kHistogramBinWidthNs = 10000; // 2.560 ms range
 #else
-constexpr uint32_t kHistogramBinWidthNs = 6400; // 1.64 ms range
-#endif
+constexpr uint32_t kHistogramBinWidthNs = 1000; // 256 us range
 #endif
 #include "histogram.hpp" // for histogram::Histogram
 #endif
@@ -75,7 +62,7 @@ constexpr unsigned long kTimerSlackNs = 1;
 // XCP
 
 constexpr const char *OPTION_PROJECT_NAME = "thread_context_demo";
-constexpr const char OPTION_PROJECT_VERSION[] = "V208"; // Don't forget to increase version when something changed
+constexpr const char OPTION_PROJECT_VERSION[] = "V209"; // Don't forget to increase version when something changed
 constexpr bool OPTION_USE_TCP = false;
 constexpr uint8_t OPTION_SERVER_ADDR[] = {0, 0, 0, 0};
 constexpr uint16_t OPTION_SERVER_PORT = 5555;
@@ -202,14 +189,10 @@ int main() {
                 .ampl = 50.0,
                 .phase = 0.0,
                 .offset = +0.0,
-                .period = 2,        // s
-                .clip_min = -100.0, // Volt
-                .clip_max = +100.0, // Volt
-#ifdef OPTION_SIMULATE_WORK
-                .sample_time_us = 2000, // us
-#else
-                .sample_time_us = 100, // us
-#endif
+                .period = 2,                                        // s
+                .clip_min = -100.0,                                 // Volt
+                .clip_max = +100.0,                                 // Volt
+                .sample_time_us = 100,                              // SigGen1 queue size = 16
                 .signal_type = signal_generator::SignalTypeT::SINE, // Type of the signal
             };
 
@@ -217,14 +200,10 @@ int main() {
                 .ampl = 20.0,
                 .phase = 0.0,
                 .offset = 0.0,
-                .period = 1.0,     // s
-                .clip_min = -80.0, // Volt
-                .clip_max = +80.0, // Volt
-#ifdef OPTION_SIMULATE_WORK
-                .sample_time_us = 1000, // us
-#else
-                .sample_time_us = 50, // us
-#endif
+                .period = 1.0,                                                // s
+                .clip_min = -80.0,                                            // Volt
+                .clip_max = +80.0,                                            // Volt
+                .sample_time_us = 500,                                        // SigFen2 queue size = 1
                 .signal_type = signal_generator::SignalTypeT::GAUSSIAN_NOISE, // Type of the signal
             };
 
@@ -245,13 +224,9 @@ int main() {
         // Main loop calibration parameters
         // The reference page must outlive the calibration segment (static)
         static const MainloopParametersT kMainloopParameters = {
-#ifdef OPTION_SIMULATE_WORK
-            .idle_sleep_us = 5000, // us  (Note: queue size of signal_generator_1 is 16, cycle time 25us)
-#else
-            .idle_sleep_us = 100, // us  (Note: queue size of signal_generator_1 is 16, cycle time 25us)
-#endif
+            .idle_sleep_us = 1000, // Queue polling every 1 ms, SigGen1 cycletime/queuesize = 100us/16, SigGen2 = 500us/1
 #ifdef OPTION_LATENCY_HISTOGRAM
-            .histogram_period_us = 100000, // us, 2 x 1 KByte per period, 1.3 MByte/s with OPTION_LATENCY_HISTOGRAM_LARGE
+            .histogram_period_us = 10000, // measure the latency histogram every 10 ms
             .histogram_accumulate = 1,
 #endif
         };
@@ -342,7 +317,7 @@ int main() {
                 }
             } // end of span 'poll_loop'
 
-            // Analyze what we currently have
+            // Analyze the last values we currently have
             {
                 DaqSpan(analyze);
 
