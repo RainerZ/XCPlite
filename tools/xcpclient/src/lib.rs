@@ -44,6 +44,9 @@
 
 #![warn(missing_docs)]
 
+/// The version of xcpclient, library and command line tool
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 // The error type of the library
 mod error;
 pub use error::{Error, Result};

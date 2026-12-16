@@ -5,6 +5,15 @@ All notable changes to xcpclient are documented in this file. Changes to the XCP
 xcpclient is released together with XCPlite. Each entry names the xcpclient version (`version` in `Cargo.toml`) and the XCPlite version it was released with.
 
 
+## [4.4.0] - XCPlite V2.5.0
+
+- Lost DAQ packets: a gap of 65536 packets or more was counted modulo 65536 (16 bit transport layer counter). The multiples of 65536 are now estimated from the time of the gap and the packet rate before it, with a warning in the log.
+- Timestamps of events slower than 2.147 s (half of 32 bits with 1 ns ticks) were wrong by multiples of 4.295 s. While measuring, `Session::check_connection` sends `GET_DAQ_CLOCK` instead of `GET_STATUS`, and the timestamps follow the clock of the target. The command line tool calls it once a second, an application should do the same.
+- A receive task which stands still for 2 s or more is an error: `Session::measurement_stall` reports it, the command line tool stops the measurement with exit status 1.
+- `TIME_CORRELATION_PROPERTIES` (extended format) and `GET_DAQ_CLOCK` are required: a server without them is refused at connect with a clear message (before, a plain command error at connect or at the measurement start).
+- `xcpclient::VERSION`: the version of the library.
+
+
 ## [4.3.0] - XCPlite V2.5.0
 
 - Support for arrays and objects of any size. `--list-cal` shows the values of arrays, curves and axes, at most 16 elements.
@@ -20,10 +29,6 @@ xcpclient is released together with XCPlite. Each entry names the xcpclient vers
 Fixed:
 - An A2L upload (`--upload-a2l`, MCP `xcp_connect`) works, when the A2L name contained a dot (`hello_xcp_V2.3`).
 - A boolean has the labels `false` and `true`, like an enum.
-- Lost DAQ packets: a gap of 65536 packets or more was counted modulo 65536 (16 bit transport layer counter). The multiples of 65536 are now estimated from the time of the gap and the packet rate before it, with a warning in the log.
-- Timestamps of events slower than 2.147 s (half of 32 bits with 1 ns ticks) were wrong by multiples of 4.295 s. While measuring, `Session::check_connection` sends `GET_DAQ_CLOCK` instead of `GET_STATUS`, and the timestamps follow the clock of the target. The command line tool calls it once a second, an application should do the same.
-- A receive task which stands still for 2 s or more is reported as an error.
-- `TIME_CORRELATION_PROPERTIES` (extended format) and `GET_DAQ_CLOCK` are required: a server without them is refused at connect with a clear message (before, a plain command error at connect or at the measurement start).
 
 xcpclient library:
 - The functions of xcpclient (connect, A2L upload/create/load, parameter read/write, parameter files, measurement) are now methods of a `Session` struct in a library. The session maintains online/offline and measurement running state. Added various examples how to use the library.

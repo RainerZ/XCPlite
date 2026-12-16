@@ -149,7 +149,7 @@ pub trait DaqWriter: Send {
 
 /// The target's clock is not followed any more when its last value is older, the clocks drift apart
 const CLOCK_VALID: Duration = Duration::from_secs(60);
-/// A receive task which stands still for this time is an error: data is lost, and a 32 bit timestamp with 1 ns ticks is unique only
+/// A receive task which stands still for this time is an error: data may be lost, and a 32 bit timestamp with 1 ns ticks is unique only
 /// within 2.147 s of the target's clock
 const MAX_STALL: Duration = Duration::from_secs(2);
 
@@ -166,6 +166,7 @@ pub(crate) struct DaqDecoder {
     gap_lost: u64,                            // Packets lost since the last timestamp, by the transport layer counter
     clock: Option<(Instant, u64)>,            // The target's clock in raw ticks and when it was asked for, None before the first answer
     last_tick: Option<Instant>,               // To detect a receive task which stands still
+    stall: Option<Duration>,                  // The first time it did, for MAX_STALL or more
     packet_count: usize,                      // DAQ packets received
     dropped_count: usize,                     // Incomplete samples of DAQ lists with more than one ODT dropped
     assembly: Vec<Option<DaqAssembly>>,       // Sample of each DAQ list with more than one ODT, which is being reassembled
@@ -188,6 +189,7 @@ impl DaqDecoder {
             gap_lost: 0,
             clock: None,
             last_tick: None,
+            stall: None,
             packet_count: 0,
             dropped_count: 0,
             assembly: Vec::new(),
@@ -200,6 +202,11 @@ impl DaqDecoder {
     /// Set the writers for the next measurement, before the measurement start
     pub fn set_writers(&mut self, writers: Vec<Box<dyn DaqWriter>>) {
         self.writers = writers;
+    }
+
+    /// How long the receive task stood still in this measurement, None if it never did for MAX_STALL or more
+    pub fn stall(&self) -> Option<Duration> {
+        self.stall
     }
 
     /// Number of signals and DAQ lists of the measurement, from its DAQ layout, independent of the writers
@@ -281,6 +288,7 @@ impl XcpDaqDecoder for DaqDecoder {
         self.gap_lost = 0;
         self.clock = None;
         self.last_tick = None;
+        self.stall = None;
         let start_ns = self.last_timestamp_ns;
         // All writers are checked before the first one is started, it may create its file
         let vlsd = layout.daq_lists.iter().any(|d| d.vlsd.is_some());
@@ -306,9 +314,10 @@ impl XcpDaqDecoder for DaqDecoder {
             let now = Instant::now();
             if let Some(stall) = self.last_tick.map(|t| now.saturating_duration_since(t)).filter(|&d| d >= MAX_STALL) {
                 error!(
-                    "The receive task stood still for {:.1} s: DAQ packets are lost, their number and the timestamps may be wrong. This computer or its disk is too slow",
+                    "The receive task stood still for {:.1} s: DAQ packets may be lost, their number and the timestamps may be wrong. This computer or its disk is too slow",
                     stall.as_secs_f64()
                 );
+                self.stall.get_or_insert(stall);
             }
             self.last_tick = Some(now);
             self.follow_clock(now);
@@ -631,6 +640,22 @@ mod tests {
         assert_eq!(log.lock().unwrap().last().unwrap(), &format!("write 0 {} {} 12 2", 65536, t + 20_000));
         d.decode(0, &packet(t + 40_000, 3));
         assert_eq!(d.get_lost_count(), lost as usize);
+    }
+
+    #[test]
+    fn test_daq_decoder_stall() {
+        let mut d = DaqDecoder::new();
+        d.start(vec![daq_list()], 0).unwrap();
+        d.tick();
+        d.last_tick = Instant::now().checked_sub(MAX_STALL / 2);
+        d.tick();
+        assert_eq!(d.stall(), None);
+        d.last_tick = Instant::now().checked_sub(MAX_STALL);
+        d.tick();
+        d.tick();
+        assert!(d.stall().unwrap() >= MAX_STALL);
+        d.start(vec![daq_list()], 0).unwrap();
+        assert_eq!(d.stall(), None);
     }
 
     // Events slower than half the 32 bit range: the timestamps follow the target's clock

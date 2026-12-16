@@ -987,6 +987,13 @@ impl Session {
         self.measurement_summary(elapsed_us)
     }
 
+    /// How long the receive task stood still in the running measurement, if it did for 2 s or more: DAQ packets may be lost, their number
+    /// and the timestamps may be wrong. A critical error, the application should stop the measurement. None if no measurement is running
+    pub fn measurement_stall(&self) -> Option<std::time::Duration> {
+        self.measurement_start?;
+        self.daq_decoder.as_ref()?.lock().stall()
+    }
+
     /// Number of signals and DAQ lists of the running measurement, (0, 0) if no measurement is running
     /// From the DAQ layout, not from a writer: a writer without VLSD support is stopped at the start of a VLSD measurement
     pub fn measurement_counts(&self) -> (usize, usize) {

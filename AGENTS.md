@@ -153,7 +153,7 @@ The generator reads ELF files only. Executables built on macOS are Mach-O and ca
 
 xcpclient is the supporting library and tool for XCPlite, not a generic XCP client. It works with many modern XCP servers, but it may require what XCPlite provides, even if it is optional in XCP: do not add fallbacks for servers without it, refuse them at connect with a clear message (`unsupported_server`). Required are, among others, 32 bit fixed DAQ timestamps, `TIME_CORRELATION_PROPERTIES` with the extended format and `GET_DAQ_CLOCK`.
 
-`GET_DAQ_CLOCK` replaces `GET_STATUS` as alive check while measuring (`Session::check_connection`, once a second): the 32 bit DAQ timestamps are extended to the 64 bit value nearest to the target's clock. This needs a receive task which never stands still for 2 s; if it does, the computer is not suitable (found on a Raspberry Pi with an SD card) and it is logged as an error, not worked around.
+`GET_DAQ_CLOCK` replaces `GET_STATUS` as alive check while measuring (`Session::check_connection`, once a second): the 32 bit DAQ timestamps are extended to the 64 bit value nearest to the target's clock. This needs a receive task which never stands still for 2 s; if it does, the computer is not suitable (found on a Raspberry Pi with an SD card) and the measurement is stopped with an error (`Session::measurement_stall`), not worked around.
 
 ### Shared-memory (SHM) multi-application mode (`docs/SHM.md`)
 

@@ -654,6 +654,7 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
         ticker.tick().await; // consume the immediate first tick, report rates from t+1s
         let mut last = session.measurement_progress();
+        let mut stall = None;
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
@@ -674,6 +675,10 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
                     if !session.check_connection().await {
                         warn!("Measurement: the target does not answer");
                     }
+                    stall = session.measurement_stall();
+                    if stall.is_some() {
+                        break;
+                    }
                 }
                 _ = async {
                     match deadline {
@@ -693,6 +698,13 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
         // Stop the measurement and print the statistics
         if let Some(summary) = session.stop_measurement().await? {
             summary.log();
+        }
+        if let Some(stall) = stall {
+            return Err(format!(
+                "Measurement stopped: xcpclient stood still for {:.1} s, this computer or its disk is too slow",
+                stall.as_secs_f64()
+            )
+            .into());
         }
     }
 

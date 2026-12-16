@@ -10,7 +10,7 @@ The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG
 
 ## [V2.4.5] (RainerZ/dev-2.4.5)
 
-- xcpclient 4.3.0, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
+- xcpclient 4.4.0, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
 - `tools/` is one Cargo workspace (`xcpclient`, `bintool`): one `tools/Cargo.lock`, binaries in `tools/target/<debug|release>/`. bintool on edition 2024 and thiserror 2.
 - The Rust tools `xcpclient` and `bintool` are licensed under MIT OR Apache-2.0 (was MIT), with `LICENSE-MIT` and `LICENSE-APACHE` in their folders; the C/C++ library and tools stay MIT.
 - `build.sh`: the Rust tools can be built and installed one by one, targets `xcpclient`, `bintool` (e.g. `./build.sh xcpclient cargo_install`); `rust_tools` selects both. `build.sh` runs cargo itself; with Rust tools only, CMake and the C library are skipped.
