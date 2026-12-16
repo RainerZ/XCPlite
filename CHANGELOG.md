@@ -5,17 +5,22 @@ All notable changes to XCPlite are documented in this file.
 The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md), this file only notes the xcpclient version of each release.
 
 
-## [V2.5.0] (unreleased)
+## [V2.5.0] (planned, unreleased)
 
-
-## [V2.4.5] (RainerZ/dev-2.4.5)
-
+- Standard configuration default XCPTL_MAX_DTO_SIZE is (XCPTL_MAX_SEGMENT_SIZE - 8)
+- Standard configuration default OPTION_DAQ_MEM_SIZE is (1024 * 16)
+- New experimental option XCP_ENABLE_DAQ_CONTEXT_LIST (default on for thread_context_demo, does nothing when not used)
+- New experimental option XCP_ENABLE_DAQ_VLSD (default on for point_cloud_demo, does nothing when not used)
 - xcpclient 4.4.0, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
-- `tools/` is one Cargo workspace (`xcpclient`, `bintool`): one `tools/Cargo.lock`, binaries in `tools/target/<debug|release>/`. bintool on edition 2024 and thiserror 2.
-- The Rust tools `xcpclient` and `bintool` are licensed under MIT OR Apache-2.0 (was MIT), with `LICENSE-MIT` and `LICENSE-APACHE` in their folders; the C/C++ library and tools stay MIT.
-- `build.sh`: the Rust tools can be built and installed one by one, targets `xcpclient`, `bintool` (e.g. `./build.sh xcpclient cargo_install`); `rust_tools` selects both. `build.sh` runs cargo itself; with Rust tools only, CMake and the C library are skipped.
-- `thread_context_demo`: signal types `UNIFORM_NOISE` (in [-1, +1]) and `GAUSSIAN_NOISE` (standard deviation 1/3), scaled by `ampl` plus `offset`; the noise generator of each signal generator is seeded from its instance name, the same sequence in every run.
-- `thread_context_demo`: new class `histogram::Histogram` (`histogram.hpp/.cpp`), linear time histogram with a runtime number of bins on the heap, registers itself in the A2L file with its own event (`<name>.bins`, `.count`, `.overflow`, `.max_ns`, `.mean_ns`, `.bin_width_ns`). The main loop counts the poll latency of each sample (now with ns resolution) in the histograms `PollLatency1` and `PollLatency2` (256 bins, 1 KByte each; 16384 bins, 64 KByte each with `OPTION_LATENCY_HISTOGRAM_LARGE` for performance tests) and publishes them with the calibratable period `Mainloop.histogram_period_us`, for scenarios with large measurement objects and high data rates at a low event rate. `Mainloop.histogram_accumulate` 0 resets them after each publish. Demo version V208, new README section "Large measurement objects".
+- `tools/` is one Cargo workspace (`xcpclient`, `bintool`), one `tools/Cargo.lock`
+- The Rust tools are licensed under MIT OR Apache-2.0
+
+
+
+## [V2.4.5] (RainerZ/dev-2.4.5) 
+
+Pull requests from Github here
+
 
 
 ## [V2.4.4]
