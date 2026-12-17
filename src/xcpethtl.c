@@ -118,7 +118,7 @@ static struct {
 //-------------------------------------------------------------------------------------------------------
 
 #if defined(XCPTL_ENABLE_TCP) && defined(XCPTL_ENABLE_UDP)
-#define isTCP() (gXcpTl.listen_socket != INVALID_SOCKET_HANDLE)
+#define isTCP() (gXcpTl.server_use_tcp)
 #else
 #ifdef XCPTL_ENABLE_TCP
 #define isTCP() true
