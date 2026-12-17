@@ -716,10 +716,10 @@ uint8_t XcpSetMta(uint8_t ext_, uint32_t addr_) {
 /* Checksum calculation                                                   */
 /**************************************************************************/
 
-/* Table for CCITT checksum calculation */
 #ifdef XCP_ENABLE_CHECKSUM
 
-#if (XCP_CHECKSUM_TYPE == XCP_CHECKSUM_TYPE_CRC16CCITT)
+#if (XCP_CHECKSUM_TYPE == XCP_CHECKSUM_TYPE_CRC16CCITT) && defined(XCP_ENABLE_CRC16_CCITT_TABLE)
+/* Table for CCITT checksum calculation */
 static const uint16_t gXcpCRC16CCITTtab[256] = {
     0x0000, 0x1021, 0x2042, 0x3063,  0x4084, 0x50a5, 0x60c6, 0x70e7u, 0x8108, 0x9129, 0xa14a, 0xb16b,  0xc18c, 0xd1ad, 0xe1ce, 0xf1efu, 0x1231, 0x0210, 0x3273, 0x2252,
     0x52b5, 0x4294, 0x72f7, 0x62d6u, 0x9339, 0x8318, 0xb37b, 0xa35a,  0xd3bd, 0xc39c, 0xf3ff, 0xe3deu, 0x2462, 0x3443, 0x0420, 0x1401,  0x64e6, 0x74c7, 0x44a4, 0x5485u,
@@ -744,15 +744,32 @@ static uint8_t calcChecksum(uint32_t checksum_size, uint32_t *checksum_result) {
 #if (XCP_CHECKSUM_TYPE == XCP_CHECKSUM_TYPE_CRC16CCITT)
 
     // CRC16 CCITT
+#ifndef XCP_ENABLE_CRC16_CCITT_TABLE
+    // Keep the CRC in the upper 16 bits so shifting discards outgoing bits.
+    uint32_t sum = 0xFFFF0000U;
+#else
     uint16_t sum = 0xFFFF;
+#endif
     uint8_t value = 0;
     for (uint32_t n = checksum_size; n > 0; n--) {
         uint8_t res = XcpReadMta(1, &value);
-        if (res != CRC_CMD_OK)
+        if (res != CRC_CMD_OK) {
             return res;
+        }
+#ifndef XCP_ENABLE_CRC16_CCITT_TABLE
+        // Fold the input byte for the CRC-16/CCITT polynomial (0x1021).
+        uint32_t folded = (sum >> 24) ^ value;
+        folded ^= folded >> 4;
+        sum = (sum << 8) ^ (folded << 28) ^ (folded << 21) ^ (folded << 16);
+#else
         sum = gXcpCRC16CCITTtab[((uint8_t)(sum >> 8)) ^ value] ^ (uint16_t)(sum << 8);
+#endif
     }
+#ifndef XCP_ENABLE_CRC16_CCITT_TABLE
+    *checksum_result = sum >> 16;
+#else
     *checksum_result = (uint32_t)sum;
+#endif
 
 #else
 
@@ -830,19 +847,19 @@ uint8_t XcpGetEventPriority(tXcpEventId event) {
 // Get the events application id
 #ifdef OPTION_SHM_MODE // get event application id
 uint8_t XcpGetEventAppId(tXcpEventId event) {
-    if (!isActivated() || event >= getEventCount())
-        return 0;
-    return shared.event_list.event[event].app_id;
+    const tXcpEvent *e = XcpGetEvent(event);
+    return (e != NULL) ? e->app_id : 0;
 }
 #endif // SHM_MODE
 
 // Get the full event name, for an event which belongs to a context (XCP_ENABLE_DAQ_CONTEXT_LIST) this is <context name>.<event name>
 // Result has lifetime until next call of XcpGetEventName()
 const char *XcpGetEventName(tXcpEventId event) {
-    if (!isActivated() || event >= getEventCount())
+    const tXcpEvent *e = XcpGetEvent(event);
+    if (e == NULL) {
         return NULL;
+    }
 #ifdef XCP_ENABLE_DAQ_CONTEXT_LIST
-    const tXcpEvent *e = &shared.event_list.event[event];
     if (e->context > 0) {
         const char *context_name = XcpGetContextName(e->context);
         if (context_name != NULL) {
@@ -851,21 +868,19 @@ const char *XcpGetEventName(tXcpEventId event) {
         }
     }
 #endif
-    return (const char *)&shared.event_list.event[event].name;
+    return e->name;
 }
 
 // Get the event name without the context name
 const char *XcpGetEventBaseName(tXcpEventId event) {
-    if (!isActivated() || event >= getEventCount())
-        return NULL;
-    return (const char *)&shared.event_list.event[event].name;
+    const tXcpEvent *e = XcpGetEvent(event);
+    return (e != NULL) ? e->name : NULL;
 }
 
 // Get the context id of an event (1..), return 0 if the event has no context or is not found
 uint16_t XcpGetEventContext(tXcpEventId event) {
-    if (!isActivated() || event >= getEventCount())
-        return 0;
-    return shared.event_list.event[event].context;
+    const tXcpEvent *e = XcpGetEvent(event);
+    return (e != NULL) ? e->context : 0;
 }
 
 // Find an event by name and context id (0 = event without context), return XCP_UNDEFINED_EVENT_ID if not found
@@ -1030,22 +1045,15 @@ uint16_t XcpGetEventCount(void) {
 const tXcpEventDescriptor *XcpGetEvent(tXcpEventId event) {
     const tXcpEventDescriptor *begin = __start_xcp_evts;
     const tXcpEventDescriptor *end = __stop_xcp_evts;
-    const tXcpEventDescriptor *event_desc = begin + event;
-    if (begin != NULL && end != NULL && event_desc < end) {
-        return event_desc;
+    if ((begin == NULL) || (end == NULL) || (event >= (end - begin))) {
+        return NULL;
     }
-    return NULL;
+    return &begin[event];
 }
 
 const char *XcpGetEventName(tXcpEventId event) {
-
-    const tXcpEventDescriptor *begin = __start_xcp_evts;
-    const tXcpEventDescriptor *end = __stop_xcp_evts;
-    const tXcpEventDescriptor *event_desc = begin + event;
-    if (begin != NULL && end != NULL && event_desc < end) {
-        return event_desc->name;
-    }
-    return NULL;
+    const tXcpEventDescriptor *e = XcpGetEvent(event);
+    return (e != NULL) ? e->name : NULL;
 }
 
 // Get the cycle time of an event, return 0 if not found
@@ -1362,8 +1370,6 @@ static uint8_t XcpSetDaqListMode(uint16_t daq, uint16_t event_id, uint8_t mode, 
 #ifndef XCP_ENABLE_DAQ_PRESCALER
     if (prescaler > 1)
         return CRC_OUT_OF_RANGE; // prescaler is not supported
-#else
-    (void)prescaler;
 #endif
 
 #ifdef XCP_ENABLE_DAQ_EVENT_LIST
@@ -1371,12 +1377,6 @@ static uint8_t XcpSetDaqListMode(uint16_t daq, uint16_t event_id, uint8_t mode, 
     const tXcpEvent *event = XcpGetEvent(event_id); // Check if event exists
     if (event == NULL)
         return CRC_OUT_OF_RANGE;
-
-// Set the prescaler to the associated event, individual prescaler per DAQ list are not supported
-#ifdef XCP_ENABLE_DAQ_PRESCALER
-    event->daq_prescaler = prescaler; // Conflicts are not checked
-    event->daq_prescaler_cnt = 0;
-#endif
 
 #elif defined(XCP_MAX_EVENT_COUNT)
     if (event_id >= XCP_MAX_EVENT_COUNT)
@@ -1404,6 +1404,14 @@ static uint8_t XcpSetDaqListMode(uint16_t daq, uint16_t event_id, uint8_t mode, 
         }
     }
 #endif
+#endif
+
+#ifdef XCP_ENABLE_DAQ_PRESCALER
+    // Update only after validation succeeds because the rate and counter are
+    // shared by every DAQ list on this event.
+    tXcpEvent *event_mut = &shared_mut.event_list.event[event_id];
+    event_mut->daq_prescaler = prescaler;
+    event_mut->daq_prescaler_cnt = 0;
 #endif
 
     DaqListEventChannelMut(daq) = event_id;
@@ -2723,10 +2731,17 @@ static uint8_t XcpAsyncCommand(bool async, const uint32_t *cmdBuf, uint8_t cmdLe
 
             if (daq >= shared.daq_lists.daq_count)
                 error(CRC_OUT_OF_RANGE);
+            uint16_t event_id = DaqListEventChannel(daq);
             CRM_LEN = CRM_GET_DAQ_LIST_MODE_LEN;
             CRM_GET_DAQ_LIST_MODE_MODE = DaqListMode(daq);
+            CRM_GET_DAQ_LIST_MODE_EVENTCHANNEL = event_id;
             CRM_GET_DAQ_LIST_MODE_PRESCALER = 1;
-            CRM_GET_DAQ_LIST_MODE_EVENTCHANNEL = DaqListEventChannel(daq);
+#ifdef XCP_ENABLE_DAQ_PRESCALER
+            const tXcpEvent *event = XcpGetEvent(event_id);
+            if ((event != NULL) && (event->daq_prescaler > 1)) {
+                CRM_GET_DAQ_LIST_MODE_PRESCALER = event->daq_prescaler;
+            }
+#endif
             CRM_GET_DAQ_LIST_MODE_PRIORITY = DaqListPriority(daq);
         } break;
 

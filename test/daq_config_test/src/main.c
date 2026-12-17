@@ -60,6 +60,9 @@ static tQueueHandle test_queue;
 static tXcpEventId test_event;
 static tXcpEventId other_event;
 
+extern uint8_t test_crm[XCPTL_MAX_CTO_SIZE];
+extern uint8_t test_crm_size;
+
 //-----------------------------------------------------------------------------------------------------
 // XCP command helpers
 
@@ -126,21 +129,23 @@ static uint8_t write_daq(uint8_t size, uint8_t ext, uint32_t addr) {
     return run_command(command, sizeof(command));
 }
 
-static uint8_t set_daq_list_mode_full(uint16_t daq, uint16_t event, uint8_t mode, uint8_t priority) {
+static uint8_t set_daq_list_mode_full(uint16_t daq, uint16_t event, uint8_t mode, uint8_t prescaler, uint8_t priority) {
     uint8_t command[CRO_SET_DAQ_LIST_MODE_LEN] = {CC_SET_DAQ_LIST_MODE};
     command[1] = mode;
     set_u16(&command[2], daq);
     set_u16(&command[4], event);
-    command[6] = 1;
+    command[6] = prescaler;
     command[7] = priority;
     return run_command(command, sizeof(command));
 }
 
-static uint8_t set_daq_list_mode_priority(uint16_t daq, uint16_t event, uint8_t priority) { return set_daq_list_mode_full(daq, event, DAQ_MODE_TIMESTAMP, priority); }
+static uint8_t set_daq_list_mode_with_options(uint16_t daq, uint16_t event, uint8_t prescaler, uint8_t priority) {
+    return set_daq_list_mode_full(daq, event, DAQ_MODE_TIMESTAMP, prescaler, priority);
+}
 
-static uint8_t set_daq_list_mode(uint16_t daq, uint16_t event) { return set_daq_list_mode_priority(daq, event, 0); }
+static uint8_t set_daq_list_mode(uint16_t daq, uint16_t event) { return set_daq_list_mode_with_options(daq, event, 1, 0); }
 
-static uint8_t set_daq_list_mode_vlsd(uint16_t daq, uint16_t event) { return set_daq_list_mode_full(daq, event, DAQ_MODE_TIMESTAMP | DAQ_MODE_VLSD, 0); }
+static uint8_t set_daq_list_mode_vlsd(uint16_t daq, uint16_t event) { return set_daq_list_mode_full(daq, event, DAQ_MODE_TIMESTAMP | DAQ_MODE_VLSD, 1, 0); }
 
 static uint8_t start_stop_daq_list(uint16_t daq, uint8_t mode) {
     uint8_t command[CRO_START_STOP_DAQ_LIST_LEN] = {CC_START_STOP_DAQ_LIST};
@@ -291,6 +296,49 @@ static void reinitialize_and_measure(void) {
 
 // Baseline: a complete legal configuration must deliver the expected value once.
 static void test_single_entry(void) { configure_and_measure(); }
+
+static void expect_daq_prescaler(uint16_t daq, tXcpEventId event, uint8_t prescaler) {
+    uint8_t command[CRO_GET_DAQ_LIST_MODE_LEN] = {CC_GET_DAQ_LIST_MODE};
+    set_u16(&command[2], daq);
+    CHECK(run_command(command, sizeof(command)) == CRC_CMD_OK);
+    CHECK((test_crm_size == CRM_GET_DAQ_LIST_MODE_LEN) && (test_crm[0] == PID_RES));
+    uint16_t received_event;
+    memcpy(&received_event, &test_crm[4], sizeof(received_event));
+    CHECK(received_event == event);
+    CHECK(test_crm[6] == prescaler, "DAQ %u prescaler %u, expected %u", daq, test_crm[6], prescaler);
+}
+
+static void test_prescaler_readback(void) {
+    CHECK(alloc_daq(2) == CRC_CMD_OK);
+    expect_daq_prescaler(0, XCP_UNDEFINED_EVENT_ID, 1);
+    CHECK(set_daq_list_mode(0, test_event) == CRC_CMD_OK);
+    expect_daq_prescaler(0, test_event, 1);
+
+    uint8_t command[CRO_SET_DAQ_LIST_MODE_LEN] = {CC_SET_DAQ_LIST_MODE, DAQ_MODE_TIMESTAMP};
+    set_u16(&command[4], test_event);
+    command[6] = 3;
+#ifdef XCP_ENABLE_DAQ_PRESCALER
+    CHECK(run_command(command, sizeof(command)) == CRC_CMD_OK);
+    expect_daq_prescaler(0, test_event, 3);
+    expect_daq_prescaler(1, XCP_UNDEFINED_EVENT_ID, 1);
+
+    // Setting the rate from a second list changes the shared event prescaler.
+    set_u16(&command[2], 1);
+    command[6] = 255;
+    CHECK(run_command(command, sizeof(command)) == CRC_CMD_OK);
+    expect_daq_prescaler(0, test_event, 255);
+    expect_daq_prescaler(1, test_event, 255);
+    set_u16(&command[2], 0);
+#else
+    CHECK(run_command(command, sizeof(command)) == CRC_OUT_OF_RANGE);
+    expect_daq_prescaler(0, test_event, 1);
+#endif
+
+    // Zero is accepted and behaves like a prescaler of one (no downsampling).
+    command[6] = 0;
+    CHECK(run_command(command, sizeof(command)) == CRC_CMD_OK);
+    expect_daq_prescaler(0, test_event, 1);
+}
 
 // FREE_DAQ must remove old event links as well as allocation metadata. Reusing the
 // same event and DAQ number must not retain a stale link or produce duplicate DTOs.
@@ -680,7 +728,7 @@ static void test_repeated_association(void) {
     allocate_single_odt(1);
     CHECK(write_daq(4, XCP_ADDR_EXT_DYN, XcpAddrEncodeDyn(0, test_event)) == CRC_CMD_OK);
     CHECK(set_daq_list_mode(0, test_event) == CRC_CMD_OK);
-    CHECK(set_daq_list_mode_priority(0, test_event, 1) == CRC_CMD_OK);
+    CHECK(set_daq_list_mode_with_options(0, test_event, 1, 1) == CRC_CMD_OK);
     CHECK(start_stop_daq_list(0, 2) == CRC_CMD_OK);
     CHECK(start_stop_synch(1) == CRC_CMD_OK);
     XcpEventExt(test_event, (const uint8_t *)&measurement);
@@ -772,6 +820,41 @@ static void test_start_selected_only(void) {
     puts("SKIP: start_selected_only requires XCP_ENABLE_TEST_CHECKS");
 #endif
 }
+
+#ifdef XCP_ENABLE_DAQ_PRESCALER
+static void test_prescaler_rejected_configuration(void) {
+    const uint8_t prescaler = 3;
+    CHECK(alloc_daq(2) == CRC_CMD_OK);
+    CHECK(alloc_odt(0, 1) == CRC_CMD_OK);
+    CHECK(alloc_odt(1, 1) == CRC_CMD_OK);
+    CHECK(alloc_odt_entry(0, 0, 1) == CRC_CMD_OK);
+    CHECK(alloc_odt_entry(1, 0, 1) == CRC_CMD_OK);
+    CHECK(set_daq_ptr(0, 0, 0) == CRC_CMD_OK);
+    CHECK(write_daq(sizeof(uint32_t), XCP_ADDR_EXT_DYN, XcpAddrEncodeDyn(0, test_event)) == CRC_CMD_OK);
+    CHECK(set_daq_ptr(1, 0, 0) == CRC_CMD_OK);
+    CHECK(write_daq(sizeof(uint32_t), XCP_ADDR_EXT_DYN, XcpAddrEncodeDyn(0, other_event)) == CRC_CMD_OK);
+    CHECK(set_daq_list_mode_with_options(1, other_event, prescaler, 0) == CRC_CMD_OK);
+    CHECK(start_stop_daq_list(1, 2) == CRC_CMD_OK);
+    CHECK(start_stop_synch(1) == CRC_CMD_OK);
+
+    // Advance the prescaler before stopping so a spurious counter reset is observable.
+    const uint32_t first = 1;
+    XcpEventExt(other_event, (const uint8_t *)&first);
+    expect_empty_queue();
+    CHECK(start_stop_synch(0) == CRC_CMD_OK);
+
+    CHECK(set_daq_list_mode_with_options(0, other_event, 7, 0) == CRC_DAQ_CONFIG);
+    CHECK(start_stop_daq_list(1, 2) == CRC_CMD_OK);
+    CHECK(start_stop_synch(1) == CRC_CMD_OK);
+    for (uint32_t trigger = 2; trigger <= 3U * prescaler; trigger++) {
+        XcpEventExt(other_event, (const uint8_t *)&trigger);
+        if ((trigger % prescaler) == 0U) {
+            expect_dto(1, &trigger, sizeof(trigger));
+        }
+        expect_empty_queue();
+    }
+}
+#endif
 
 //-----------------------------------------------------------------------------------------------------
 // VLSD DAQ lists (docs/VLSD.md)
@@ -990,6 +1073,7 @@ typedef struct {
 
 static const tTestCase cases[] = {
     {"single_entry", test_single_entry},
+    {"prescaler_readback", test_prescaler_readback},
     {"free_and_reconfigure", test_free_and_reconfigure},
     {"daq_ptr_after_free", test_daq_ptr_after_free},
     {"allocation_sequence", test_allocation_sequence},
@@ -1030,6 +1114,9 @@ static const tTestCase cases[] = {
     {"vlsd_with_standard_list", test_vlsd_with_standard_list},
 #else
     {"vlsd_disabled", test_vlsd_disabled},
+#endif
+#ifdef XCP_ENABLE_DAQ_PRESCALER
+    {"prescaler_rejected_configuration", test_prescaler_rejected_configuration},
 #endif
 };
 

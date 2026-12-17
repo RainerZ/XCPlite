@@ -14,7 +14,17 @@ The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG
 - xcpclient 4.4.0, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
 - `tools/` is one Cargo workspace (`xcpclient`, `bintool`), one `tools/Cargo.lock`
 - The Rust tools are licensed under MIT OR Apache-2.0
+- Table-free CRC-16/CCITT implementation is default, modifies #164, OPTION_CRC16_CCITT_TABLE_FREE ignored, enable table with OPTION_CRC16_CCITT_TABLE
 - Fix build.sh install paths containing spaces (#158)
+- Report calibration persistence failures on file close (#160)
+- Handle allocation failures in queue32 (#161)
+- Fix FreeRTOS clock scaling at non-divisor tick rates (#162)
+- Reduce vectored transmit stack usage (#163)
+- Fix DAQ prescaler configuration when XCP_ENABLE_DAQ_PRESCALER is enabled (#166)
+- Fix DAQ prescaler readback (#167)
+- Centralize event metadata lookup and validate event IDs (#168)
+- Optimize linear regression filter (#169)
+- Do not let a second XCP server bind the same port: no SO_REUSEADDR on the UDP socket and on the TCP listen socket on Windows (#171)
 
 
 

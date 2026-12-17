@@ -649,7 +649,13 @@ bool XcpEthTlInit(const uint8_t *addr, uint16_t port, bool useTCP, tQueueHandle 
 #ifdef XCPTL_ENABLE_TCP
     gXcpTl.listen_socket = INVALID_SOCKET_HANDLE;
     if (useTCP) { // TCP
+#if defined(_WIN)
+        // No SO_REUSEADDR on Windows: there it lets a second socket listen on the same port, and a port with connections in TIME_WAIT
+        // can be bound again without it
+        if (!socketOpen(&gXcpTl.listen_socket, SOCKET_MODE_TCP))
+#else
         if (!socketOpen(&gXcpTl.listen_socket, SOCKET_MODE_TCP | SOCKET_MODE_REUSEADDR))
+#endif
             return false;
         if (!socketBind(gXcpTl.listen_socket, bind_addr, gXcpTl.server_port))
             return false;
@@ -664,7 +670,9 @@ bool XcpEthTlInit(const uint8_t *addr, uint16_t port, bool useTCP, tQueueHandle 
     } else
 #endif
     { // UDP
-        if (!socketOpen(&gXcpTl.socket, SOCKET_MODE_REUSEADDR))
+        // No SO_REUSEADDR: it would let a second server bind the same UDP port and receive part of the commands
+        // UDP has no TIME_WAIT, a restarted server binds the port again without it
+        if (!socketOpen(&gXcpTl.socket, 0))
             return false;
         if (!socketBind(gXcpTl.socket, bind_addr, port))
             return false; // Bind on ANY, when serverAddr=255.255.255.255
@@ -786,9 +794,11 @@ void XcpEthTlGetInfo(bool *isTcp, uint8_t *mac, uint8_t *addr, uint16_t *port) {
 // Returns number of bytes sent or -1 on error
 #if defined(OPTION_QUEUE_64_FIX_SIZE) || defined(OPTION_QUEUE_64_VAR_SIZE)
 
-// MTU currently set to 8000 (jumbo frames) -> XCPTL_MAX_SEGMENT_SIZE = 7968
-// Queue size currently typically at least 32KByte
-#define MAX_BUFFERS 256          // Max number of buffers that can be accumulated into one segment
+// Both 64-bit queues align the transport header plus at least one payload byte.
+#define MIN_QUEUE_RECORD_SIZE ((QUEUE_ENTRY_USER_HEADER_SIZE + QUEUE_PAYLOAD_SIZE_ALIGNMENT) & ~(QUEUE_PAYLOAD_SIZE_ALIGNMENT - 1U))
+#define SEGMENT_BUFFER_CAPACITY (XCPTL_MAX_SEGMENT_SIZE / MIN_QUEUE_RECORD_SIZE)
+
+#define MAX_BUFFERS 256          // Max number of buffers to collect before sending
 #define MIN_UPDATE_TIME_MS 50ULL // Update data at least every 50ms
 #define MAX_QUEUE_LEVEL 50       // Transmit immediately, when the queue is more than 50% full and there is no more commited data
 #define MAX_SLEEP_TIME_MS 1      // 1ms sleep time for retry, when there is was segment ready to send
@@ -800,11 +810,13 @@ void XcpEthTlGetInfo(bool *isTcp, uint8_t *mac, uint8_t *addr, uint16_t *port) {
 // Returns after each segment sent
 int32_t XcpTlHandleTransmitQueue(void) {
 
-    uint32_t length = 0;                     // Number of bytes collected for transmission
-    uint32_t index = 0;                      // Index for peeking into the queue
-    uint32_t total_lost = 0;                 // Accumulated lost packet count across all peeks
-    tQueueBuffer queue_buffers[MAX_BUFFERS]; // @@@@ STACK buffer for MAX_BUFFERS tQueueBuffer (256*10 Bytes!!) - Buffer pointers for peeking into the queue, max segment size / min
-                                             // message size
+    uint32_t length = 0;     // Number of bytes collected for transmission
+    uint32_t index = 0;      // Index for peeking into the queue
+    uint32_t total_lost = 0; // Accumulated lost packet count across all peeks
+
+    // Each stored record consumes at least MIN_QUEUE_RECORD_SIZE bytes.
+    // The segment-size check before insertion bounds the descriptor count.
+    tQueueBuffer queue_buffers[SEGMENT_BUFFER_CAPACITY < MAX_BUFFERS ? SEGMENT_BUFFER_CAPACITY : MAX_BUFFERS];
     for (uint16_t retries = 0; retries < MAX_RETRIES;) {
 
         uint32_t lost = 0;
@@ -854,7 +866,7 @@ int32_t XcpTlHandleTransmitQueue(void) {
             queue_buffers[index++] = queue_buffer;
             length += l;
 
-            // Reached max number of buffers for one segment, break loop and transmit collected buffers
+            // Keep the 256-buffer send threshold so an exact fit below it still follows normal flush and timeout handling.
             if (index >= MAX_BUFFERS) {
                 // DBG_PRINT3("B\n");
                 break; // Buffers full, transmit collected buffers

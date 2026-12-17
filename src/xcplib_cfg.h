@@ -79,6 +79,9 @@
 // #define OPTION_MTU 8000     // IP MTU; jumbo frames support depends on path MTU in your network
 #define OPTION_SERVER_FORCEFULL_TERMINATION // Don't wait for the rx and tx thread to finish, just terminate them
 
+// Use a CRC-16/CCITT lookup table for a small performance optimization in checksum calculation (kept for compatibility)
+// #define OPTION_CRC16_CCITT_TABLE
+
 //-------------------------------------------------------------------------------
 // Calibration segments management
 

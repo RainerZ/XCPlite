@@ -371,6 +371,9 @@ XCPlite multi application absolute addressing: XCP_ADDRESS_MODE_XCPLITE__CXSDD (
 #define XCP_ENABLE_CHECKSUM
 #define XCP_CHECKSUM_TYPE XCP_CHECKSUM_TYPE_CRC16CCITT
 // #define XCP_CHECKSUM_TYPE XCP_CHECKSUM_TYPE_ADD44
+#ifdef OPTION_CRC16_CCITT_TABLE
+#define XCP_ENABLE_CRC16_CCITT_TABLE // CRC-16/CCITT with a 512 byte lookup table, default is table-free
+#endif
 
 // Enable seed/key command
 // #define XCP_ENABLE_SEED_KEY
