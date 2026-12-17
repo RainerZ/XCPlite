@@ -1808,11 +1808,6 @@ static void XcpTriggerDaqList_(tQueueHandle queue_handle, uint16_t daq, const ui
 // DAQ lists must be valid and DAQ must be running
 static void XcpTriggerDaqEvent_(tQueueHandle queue_handle, tXcpEventId event_id, int count, const uint8_t **bases, uint64_t clock) {
 
-    // Take event timestamp if not already done
-    if (clock == 0) {
-        clock = ApplXcpGetClock64();
-    }
-
 #ifndef XCP_MAX_EVENT_COUNT // Basic mode for arbitrary event ids
 
     // Loop over all active DAQ lists associated to the current event
@@ -1821,6 +1816,12 @@ static void XcpTriggerDaqEvent_(tQueueHandle queue_handle, tXcpEventId event_id,
             continue; // DAQ list not active
         if (DaqListEventChannel(daq) != event_id)
             continue; // DAQ list not associated with this event
+
+        // Take event timestamp if not already done
+        // Read clock here to avoid reading the clock if there is no DAQ list for this event
+        if (clock == 0) {
+            clock = ApplXcpGetClock64();
+        }
 
 #ifndef XCP_ENABLE_DAQ_ADDREXT
         // Address extension unique per DAQ list, use base pointer for this DAQ list
@@ -1868,6 +1869,13 @@ static void XcpTriggerDaqEvent_(tQueueHandle queue_handle, tXcpEventId event_id,
     for (uint16_t daq = DaqListFirst(event_id); daq != XCP_UNDEFINED_DAQ_LIST; daq = DaqListNext(daq)) {
         assert(daq < shared.daq_lists.daq_count);
         if (DaqListState(daq) & DAQ_STATE_RUNNING) { // DAQ list active
+
+            // Take event timestamp if not already done
+            // Read clock here to avoid reading the clock if there is no DAQ list for this event
+            if (clock == 0) {
+                clock = ApplXcpGetClock64();
+            }
+
 #ifndef XCP_ENABLE_DAQ_ADDREXT
             // Address extension unique per DAQ list, use base pointer for this DAQ list
             uint8_t ext = DaqListAddrExt(daq);
@@ -1927,7 +1935,7 @@ void XcpEventExt_(tXcpEventId event, int count, const uint8_t **bases) {
 
     if (!isDaqRunning())
         return; // DAQ not running
-    XcpTriggerDaqEvent_(local.queue, event, count, bases, ApplXcpGetClock64());
+    XcpTriggerDaqEvent_(local.queue, event, count, bases, 0);
 }
 
 //----------------------------------------------------------------------------
@@ -1965,7 +1973,7 @@ void XcpEvent(tXcpEventId event) {
 #else
     const uint8_t *bases[2] = {NULL, xcp_get_base_addr()};
 #endif
-    XcpTriggerDaqEvent_(local.queue, event, 2, bases, ApplXcpGetClock64());
+    XcpTriggerDaqEvent_(local.queue, event, 2, bases, 0);
 }
 void XcpEventAt(tXcpEventId event, uint64_t clock) {
     if (!isDaqRunning())
@@ -2002,7 +2010,7 @@ void XcpEventExt_Var(tXcpEventId event, int args_count, ...) {
 
     if (!isDaqRunning())
         return; // DAQ not running
-    XcpTriggerDaqEvent_(local.queue, event, XCP_ADDR_EXT_DYN + args_count, bases, ApplXcpGetClock64());
+    XcpTriggerDaqEvent_(local.queue, event, XCP_ADDR_EXT_DYN + args_count, bases, 0);
 }
 
 void XcpEventExtAt_Var(tXcpEventId event, uint64_t clock, int args_count, ...) {

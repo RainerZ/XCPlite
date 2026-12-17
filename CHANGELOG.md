@@ -25,6 +25,7 @@ The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG
 - Centralize event metadata lookup and validate event IDs (#168)
 - Optimize linear regression filter (#169)
 - Do not let a second XCP server bind the same port: no SO_REUSEADDR on the UDP socket and on the TCP listen socket on Windows (#171)
+- Read the DAQ event clock only for events with a DAQ list (#165)
 
 
 

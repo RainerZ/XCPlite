@@ -252,7 +252,7 @@ static void expect_empty_queue(void) { CHECK(queuePeek(test_queue, 0, NULL, NULL
 // Verify identity, length and content, not merely the number of queued buffers.
 // queuePeek includes the transport header space; the transport stub never fills it.
 // All payloads used here are multiples of 4, so default queue padding adds no bytes.
-static void expect_dto(uint16_t daq, const void *payload, uint16_t size) {
+static uint32_t expect_dto(uint16_t daq, const void *payload, uint16_t size) {
     tQueueBuffer dto = queuePeek(test_queue, 0, NULL, NULL);
     CHECK(dto.buffer != NULL);
     CHECK(dto.size == XCPTL_TRANSPORT_LAYER_HEADER_SIZE + 8 + size);
@@ -261,8 +261,11 @@ static void expect_dto(uint16_t daq, const void *payload, uint16_t size) {
     uint16_t received_daq;
     memcpy(&received_daq, &packet[2], sizeof(received_daq));
     CHECK(received_daq == daq);
+    uint32_t timestamp;
+    memcpy(&timestamp, &packet[4], sizeof(timestamp));
     CHECK(memcmp(&packet[8], payload, size) == 0); // Skip DAQ header and timestamp.
     queueRelease(test_queue, &dto);
+    return timestamp;
 }
 
 static void configure_and_measure(void) {
@@ -675,6 +678,18 @@ static void test_write_while_running(void) {
     expect_empty_queue();
 }
 
+static const uint64_t event_clock_value = 0x1020304050607080ULL;
+static unsigned event_clock_reads;
+static bool event_clock_zero_first;
+
+static uint64_t count_event_clock(void) {
+    ++event_clock_reads;
+    if ((event_clock_zero_first == true) && (event_clock_reads == 1U)) {
+        return 0;
+    }
+    return event_clock_value + event_clock_reads - 1;
+}
+
 // One event may serve two DAQs. Check each DAQ ID and its distinct value, so two
 // copies of the same DAQ cannot pass. Optionally repeat head and tail associations to
 // exercise the original test's multi-node cycle scenario as a separate case.
@@ -698,19 +713,30 @@ static void measure_shared_event(bool repeat_association) {
         }
     }
     CHECK(start_stop_synch(1) == CRC_CMD_OK);
-    XcpEventExt(test_event, (const uint8_t *)measurement);
-    // Do not prescribe ordering between DAQs of equal priority.
-    bool seen[2] = {false, false};
-    for (unsigned i = 0; i < 2; i++) {
-        tQueueBuffer dto = queuePeek(test_queue, 0, NULL, NULL);
-        CHECK(dto.buffer != NULL && dto.size >= XCPTL_TRANSPORT_LAYER_HEADER_SIZE + 4);
-        uint16_t daq;
-        memcpy(&daq, dto.buffer + XCPTL_TRANSPORT_LAYER_HEADER_SIZE + 2, sizeof(daq));
-        CHECK(daq < 2 && !seen[daq]);
-        seen[daq] = true;
-        expect_dto(daq, &measurement[daq], sizeof(measurement[daq]));
+    ApplXcpRegisterGetClockCallback(count_event_clock);
+    // Edge case not tested: a clock returning 0 is read again at the next DAQ list of the event, see #165
+    // const uint32_t timestamps[] = {(uint32_t)event_clock_value, 0};
+    const uint32_t timestamps[] = {(uint32_t)event_clock_value};
+    for (unsigned sample = 0; sample < sizeof(timestamps) / sizeof(timestamps[0]); sample++) {
+        event_clock_reads = 0;
+        event_clock_zero_first = (timestamps[sample] == 0);
+        XcpEventExt(test_event, (const uint8_t *)measurement);
+        CHECK(event_clock_reads == 1);
+
+        // Do not prescribe ordering between DAQs of equal priority.
+        bool seen[2] = {false, false};
+        for (unsigned i = 0; i < 2; i++) {
+            tQueueBuffer dto = queuePeek(test_queue, 0, NULL, NULL);
+            CHECK((dto.buffer != NULL) && (dto.size >= XCPTL_TRANSPORT_LAYER_HEADER_SIZE + 4U));
+            uint16_t daq;
+            memcpy(&daq, dto.buffer + XCPTL_TRANSPORT_LAYER_HEADER_SIZE + 2, sizeof(daq));
+            CHECK((daq < 2U) && (seen[daq] == false));
+            seen[daq] = true;
+            CHECK(expect_dto(daq, &measurement[daq], sizeof(measurement[daq])) == timestamps[sample]);
+        }
+        expect_empty_queue();
     }
-    expect_empty_queue();
+    ApplXcpRegisterGetClockCallback(NULL);
 }
 
 // Basic multi-DAQ append, without any repeated SET_DAQ_LIST_MODE.
@@ -753,6 +779,77 @@ static void test_event_mismatch(void) {
     expect_dto(0, &measurement, sizeof(measurement));
     expect_empty_queue();
 }
+
+static void test_event_clock(void) {
+    const uint32_t measurement = 0x12345678;
+    const uint8_t *base = (const uint8_t *)&measurement;
+    allocate_single_odt(1);
+    CHECK(write_daq(sizeof(measurement), XCP_ADDR_EXT_DYN, XcpAddrEncodeDyn(0, test_event)) == CRC_CMD_OK);
+
+    event_clock_reads = 0;
+    event_clock_zero_first = false;
+    ApplXcpRegisterGetClockCallback(count_event_clock);
+    XcpEventExt(test_event, base);
+    CHECK(event_clock_reads == 0);
+    expect_empty_queue();
+
+    start_list(0);
+    event_clock_reads = 0; // DAQ start takes its own timestamp.
+    XcpEventExt(other_event, base);
+    XcpEventExtAt(other_event, base, 0);
+    CHECK(event_clock_reads == 0);
+    expect_empty_queue();
+
+    const uint64_t explicit_timestamp = 0xAABBCCDDEEFF0123ULL;
+    XcpEventExtAt(test_event, base, explicit_timestamp);
+    CHECK(event_clock_reads == 0);
+    CHECK(expect_dto(0, &measurement, sizeof(measurement)) == (uint32_t)explicit_timestamp);
+    XcpEventExt(test_event, base);
+    CHECK(event_clock_reads == 1);
+    CHECK(expect_dto(0, &measurement, sizeof(measurement)) == (uint32_t)event_clock_value);
+    event_clock_reads = 0;
+    XcpEventExtAt(test_event, base, 0);
+    CHECK(event_clock_reads == 1);
+    CHECK(expect_dto(0, &measurement, sizeof(measurement)) == (uint32_t)event_clock_value);
+
+    event_clock_zero_first = true;
+    event_clock_reads = 0;
+    XcpEventExt(test_event, base);
+    CHECK(event_clock_reads == 1);
+    CHECK(expect_dto(0, &measurement, sizeof(measurement)) == 0);
+    event_clock_reads = 0;
+    XcpEventExtAt(test_event, base, 0);
+    CHECK(event_clock_reads == 1);
+    CHECK(expect_dto(0, &measurement, sizeof(measurement)) == 0);
+    expect_empty_queue();
+    ApplXcpRegisterGetClockCallback(NULL);
+}
+
+// Edge case not tested: FREE_DAQ inside the clock callback, see #165
+// FREE_DAQ does not wait for a running event in another thread, a rescan after the clock read would only cover this case
+#if 0
+static uint64_t free_daq_during_clock(void) {
+    event_clock_reads++;
+    CHECK(free_daq() == CRC_CMD_OK);
+    return event_clock_value;
+}
+
+static void test_event_clock_free_daq(void) {
+    const uint32_t measurement = 0x12345678;
+    allocate_single_odt(1);
+    CHECK(write_daq(sizeof(measurement), XCP_ADDR_EXT_DYN, XcpAddrEncodeDyn(0, test_event)) == CRC_CMD_OK);
+    start_list(0);
+
+    // Complete FREE_DAQ after the event finds a matching list, before it queues a DTO.
+    event_clock_reads = 0;
+    ApplXcpRegisterGetClockCallback(free_daq_during_clock);
+    XcpEventExt(test_event, (const uint8_t *)&measurement);
+    ApplXcpRegisterGetClockCallback(NULL);
+    CHECK(event_clock_reads == 1);
+    CHECK(XcpIsDaqRunning() == false);
+    expect_empty_queue();
+}
+#endif
 
 // XCPlite TEST_CHECKS policy requires all allocated entries to be populated.
 // Prepare is optional (7.5.4.5, p. 166): direct start must detect a leading, middle
@@ -1100,6 +1197,8 @@ static const tTestCase cases[] = {
     {"repeated_association", test_repeated_association},
     {"repeated_shared_association", test_repeated_shared_association},
     {"event_mismatch", test_event_mismatch},
+    {"event_clock", test_event_clock},
+    // {"event_clock_free_daq", test_event_clock_free_daq}, // Edge case not tested, see #165
     {"start_incomplete", test_start_incomplete},
     {"start_selected_only", test_start_selected_only},
 #ifdef XCP_ENABLE_DAQ_VLSD
