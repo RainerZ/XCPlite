@@ -14,12 +14,7 @@ The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG
 - xcpclient 4.4.0, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
 - `tools/` is one Cargo workspace (`xcpclient`, `bintool`), one `tools/Cargo.lock`
 - The Rust tools are licensed under MIT OR Apache-2.0
-
-
-
-## [V2.4.5] (RainerZ/dev-2.4.5) 
-
-Pull requests from Github here
+- Fix build.sh install paths containing spaces (#158)
 
 
 

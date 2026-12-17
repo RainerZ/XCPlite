@@ -182,9 +182,9 @@ CMAKE_BUILD_TESTS=$([[ "$BUILD_TESTS" == true ]] && echo "ON" || echo "OFF")
 CMAKE_BUILD_TOOLS=$([[ "$BUILD_TOOLS" == true ]] && echo "ON" || echo "OFF")
 
 # Optional install prefix
-CMAKE_INSTALL_ARGS=""
+CMAKE_INSTALL_ARGS=()
 if [[ -n "$INSTALL_PREFIX" ]]; then
-    CMAKE_INSTALL_ARGS="-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
+    CMAKE_INSTALL_ARGS+=("-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX")
 fi
 
 # Build display target list
@@ -236,7 +236,7 @@ if [[ "$BUILD_C" == true ]]; then
         -DXCPLITE_BUILD_TOOLS="$CMAKE_BUILD_TOOLS" \
         -DXCPLITE_BUILD_RUST_TOOLS=OFF \
         "${CMAKE_COMPILER_ARGS[@]}" \
-        $CMAKE_INSTALL_ARGS \
+        "${CMAKE_INSTALL_ARGS[@]}" \
         -S . -B "$BUILD_DIR"
 
     echo ""
