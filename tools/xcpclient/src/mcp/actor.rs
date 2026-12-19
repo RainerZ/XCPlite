@@ -1150,6 +1150,7 @@ mod tests {
             },
             dim: [1, 1],
             unit: "Volt".to_string(),
+            comment: String::new(),
             event_name: Some("SigGen1.clip".to_string()),
             characteristic: false,
             labels: None,

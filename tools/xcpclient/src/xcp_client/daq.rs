@@ -248,6 +248,8 @@ pub struct XcpMeasurementInfo {
     pub dim: [u16; 2],
     /// Unit, empty if there is none
     pub unit: String,
+    /// Comment (the long identifier of the A2L object), empty if there is none
+    pub comment: String,
     /// Name of the event, None if the object has no event or the event is not in the event list
     pub event_name: Option<String>,
     /// The object is a CHARACTERISTIC or an AXIS_PTS with an event
@@ -456,6 +458,7 @@ impl XcpClient {
             a2l_type: o.get_a2l_type(),
             dim: [instance.x_dim(), instance.y_dim()],
             unit: o.get_conversion().unit().to_string(),
+            comment: instance.comment().to_string(),
             event_name: o.get_a2l_addr().event.and_then(|event| self.event_name(event)),
             characteristic: is_calibration_type(instance),
             labels: o.get_conversion().enum_labels().map(<[_]>::to_vec),
