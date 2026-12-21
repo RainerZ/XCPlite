@@ -655,6 +655,13 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
         ticker.tick().await; // consume the immediate first tick, report rates from t+1s
         let mut last = session.measurement_progress();
         let mut stall = None;
+        // Connection checks in a row the target did not answer, one per second, each waits for the command timeout
+        const MAX_FAILED_CHECKS: u32 = 3;
+        let mut failed_checks = 0;
+        // Created once, so a Ctrl-C which arrives while the loop awaits something else (check_connection) is not lost
+        // Polled only without a deadline, then the default handler of Ctrl-C stays installed and terminates the process
+        let ctrl_c = tokio::signal::ctrl_c();
+        tokio::pin!(ctrl_c);
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
@@ -672,8 +679,15 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
                         last = Some(now);
                     }
                     // The timestamps follow the clock of the target
-                    if !session.check_connection().await {
+                    // A single lost UDP packet is tolerated, a target which does not answer several times in a row is lost
+                    if session.check_connection().await {
+                        failed_checks = 0;
+                    } else {
+                        failed_checks += 1;
                         warn!("Measurement: the target does not answer");
+                        if failed_checks >= MAX_FAILED_CHECKS {
+                            break;
+                        }
                     }
                     stall = session.measurement_stall();
                     if stall.is_some() {
@@ -688,11 +702,17 @@ async fn xcp_client_steps(session: &mut Session, args: Args) -> Result<(), Box<d
                 } => {
                     break;
                 }
-                _ = tokio::signal::ctrl_c(), if deadline.is_none() => {
+                _ = &mut ctrl_c, if deadline.is_none() => {
                     println!("\nStopping measurement...");
                     break;
                 }
             }
+        }
+
+        // The target is lost: complete the measurement and its files locally, without commands which would time out
+        if failed_checks >= MAX_FAILED_CHECKS {
+            session.abort_measurement();
+            return Err(format!("Measurement stopped: the target did not answer {} times in a row", failed_checks).into());
         }
 
         // Stop the measurement and print the statistics

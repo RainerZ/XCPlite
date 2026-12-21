@@ -10,6 +10,7 @@ xcpclient is released together with XCPlite. Each entry names the xcpclient vers
 - Lost DAQ packets: a gap of 65536 packets or more was counted modulo 65536 (16 bit transport layer counter). The multiples of 65536 are now estimated from the time of the gap and the packet rate before it, with a warning in the log.
 - Timestamps of events slower than 2.147 s (half of 32 bits with 1 ns ticks) were wrong by multiples of 4.295 s. While measuring, `Session::check_connection` sends `GET_DAQ_CLOCK` instead of `GET_STATUS`, and the timestamps follow the clock of the target. The command line tool calls it once a second, an application should do the same.
 - A receive task which stands still for 2 s or more is an error: `Session::measurement_stall` reports it, the command line tool stops the measurement with exit status 1.
+- Command line tool: a target which does not answer 3 connection checks in a row (about 12 s) stops the measurement with exit status 1, the output files are completed. Ctrl-C was lost while a connection check waited for its timeout, the tool could not be stopped when the target did not answer.
 - `TIME_CORRELATION_PROPERTIES` (extended format) and `GET_DAQ_CLOCK` are required: a server without them is refused at connect with a clear message (before, a plain command error at connect or at the measurement start).
 - `xcpclient::VERSION`: the version of the library.
 
