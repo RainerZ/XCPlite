@@ -299,10 +299,9 @@ static bool writeContext(FILE *file, uint16_t context) {
 
 // Create the binary persistence file.
 // This function writes the current state of the XCP events and calibration segments to a binary file.
-// It creates a file with the specified filename and writes the header, events, and calibration segments.
+// It creates the file XcpBinGetFilename() and writes the header, contexts, events, calibration segments with their default page and in SHM mode the applications.
 // It is called from the A2L generator when finalizing the A2L file, so it belongs to and exactly matches the state of the A2L file
-// @param filename The name of the file to write.
-// @param page The page of the calibration segments to write, either default or working page, see XCP_CALPAGE_XXX
+// @param epk The EPK string stored in the header
 // @return
 // Returns true if the file was successfully written, false otherwise.
 bool XcpBinWrite(const char *epk) {
@@ -400,8 +399,8 @@ bool XcpBinWrite(const char *epk) {
 
 //--------------------------------------------------------------------------------------------------------------------------------
 
-// Freeze the working page of a calibration segment.
-// This function writes the working page of the specified calibration segment to the binary persistence file.
+// Freeze the active page of a calibration segment.
+// This function writes the active page (ECU page, normally the working page) of the specified calibration segment to the binary persistence file.
 // @param calseg Calibration segment index
 // @return
 // Returns true if the operation was successful.

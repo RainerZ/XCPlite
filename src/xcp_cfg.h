@@ -358,7 +358,7 @@ XCPlite multi application absolute addressing: XCP_ADDRESS_MODE_XCPLITE__CXSDD (
 // Enable binary persistence file which keeps deterministic order of events and calibration segments, and can load persisted calibration data on startup
 #ifdef OPTION_ENABLE_PERSISTENCE
 
-// Enable persistence of calibration segment working page data
+// Enable persistence of calibration segment data: the default page is loaded from the binary persistence file, XcpFreeze() writes the active page to it
 #define XCP_ENABLE_CAL_PERSISTENCE
 
 // Enable the FREEZE_CAL_PAGE command

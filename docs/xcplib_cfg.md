@@ -91,10 +91,10 @@ Exactly one epoch and one resolution option must be defined.
 | `OPTION_CAL_MEM_SIZE` | Total memory pool size for all calibration segments (header and pages), must be large enough for all segments combined (default: 5 KB, 4 KB in `rtos`) |
 | `OPTION_CAL_RCU_REFCOUNT` | RCU algorithm for calibration segments. Undefined - lock count and page hand-over (wait-free lock, publishing depends on the readers). Defined - per page reference counting (lock-free lock, publishing independent of reader progress, `XcpUnlockCalSeg`/`CalSegUnlock`/`CalBlkUnlock` take the page pointer returned by the lock), only for special needs such as slow readers of configuration parameters. See [CAL_RCU.md](CAL_RCU.md) (default: undefined) |
 | `OPTION_CAL_SEGMENTS_SINGLE_PAGE` | Single page mode, disables the calibration page commands GET/SET_CAL_PAGE and COPY_CAL_PAGE, not compatible with `OPTION_CAL_SEGMENTS_START_ON_REFERENCE_PAGE` (default: undefined) |
-| `OPTION_ENABLE_PERSISTENCE` | Enables the binary persistence file (.bin), which stores events and calibration segments, keeps their numbering stable across application restarts and persists working page data (enables `XCP_ENABLE_CAL_PERSISTENCE`, `XCP_ENABLE_FREEZE_CAL_PAGE`). Mandatory in `shm` (default: defined, undefined in `no_a2l` and `rtos`) |
+| `OPTION_ENABLE_PERSISTENCE` | Enables the binary persistence file (.bin), which stores events and calibration segments, keeps their numbering stable across application restarts and keeps the frozen active page (normally the working page) as default page of the next start (enables `XCP_ENABLE_CAL_PERSISTENCE`, `XCP_ENABLE_FREEZE_CAL_PAGE`). Mandatory in `shm` (default: defined, undefined in `no_a2l` and `rtos`) |
 | `OPTION_CAL_SEGMENT_EPK` | Enables the EPK calibration segment (index 0) to check HEX/BIN file compatibility via the EPK address in the A2L file (default: defined) |
 | `OPTION_CAL_SEGMENTS_ABS` | Switches from segment relative addressing (`XCPLITE__CASDD`, address extension 0 is segment relative) to absolute addressing on address extension 0 (`XCPLITE__ACSDD`), as expected by most A2L creation and update tools. Requires the default/reference pages to be at stable addresses in the range 0x0000_0000 to 0xFFFF_FFFF (default: undefined, defined in `no_a2l` and `rtos`) |
-| `OPTION_CAL_SEGMENTS_START_ON_REFERENCE_PAGE` | Start on the reference/default page instead of the working page (default: undefined) |
+| `OPTION_CAL_SEGMENTS_START_ON_REFERENCE_PAGE` | Start on the reference/default page instead of the working page, a freeze writes the reference page until the ECU is switched to the working page (default: undefined) |
 
 ### DAQ Options
 
@@ -275,9 +275,9 @@ In all schemes the address extensions 0x02 to 0x0F are used for dynamic (event b
 | `XCP_ENABLE_COPY_CAL_PAGE` | Enables calibration page initialization COPY_CAL_PAGE (FLASH→RAM copy only supported), disabled by `OPTION_CAL_SEGMENTS_SINGLE_PAGE` |
 | `XCP_ENABLE_COPY_CAL_PAGE_WORKAROUND` | Workaround for CANape < 24SP2, where COPY_CAL_PAGE copies all segments. Enabled when `OPTION_CANAPE_24` is undefined |
 | `XCP_START_ON_REFERENCE_PAGE` | Start on the reference page, enabled by `OPTION_CAL_SEGMENTS_START_ON_REFERENCE_PAGE` |
-| `XCP_ENABLE_CAL_PERSISTENCE` | Enables persistence of calibration segment working page data, enabled by `OPTION_ENABLE_PERSISTENCE` |
+| `XCP_ENABLE_CAL_PERSISTENCE` | Enables persistence of calibration segment data: the default page is loaded from the binary persistence file, `XcpFreeze()` writes the active page (normally the working page) to it, enabled by `OPTION_ENABLE_PERSISTENCE`, see [PERSISTENCE.md](PERSISTENCE.md) |
 | `XCP_ENABLE_FREEZE_CAL_PAGE` | Enables calibration page freeze functionality (GET/SET_SEGMENT_MODE), required for calibration segment persistence, enabled by `OPTION_ENABLE_PERSISTENCE` |
-| `XCP_ENABLE_FREEZE_ON_DISCONNECT` | Freezes (persists) the working page data on XCP disconnect, requires `OPTION_ENABLE_PERSISTENCE` (default: undefined) |
+| `XCP_ENABLE_FREEZE_ON_DISCONNECT` | Freezes (persists) the active page data on XCP disconnect, requires `OPTION_ENABLE_PERSISTENCE` (default: undefined) |
 | `XCP_ENABLE_CHECKSUM` | Enables checksum calculation command |
 | `XCP_CHECKSUM_TYPE` | Checksum algorithm type (XCP_CHECKSUM_TYPE_CRC16CCITT or XCP_CHECKSUM_TYPE_ADD44) |
 | `XCP_ENABLE_SEED_KEY` | Enables seed/key security mechanism (commented out by default) |

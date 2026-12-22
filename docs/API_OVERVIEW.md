@@ -119,8 +119,8 @@ Calibration segments are thread safe and lock free (RCU, see [CAL_RCU.md](CAL_RC
 | `XcpGetCalSegSize(index)` | function | Segment size in bytes | `OPTION_CAL_SEGMENTS` | — |
 | `XcpGetCalSegNumber(index)` | function | XCP/A2L segment number (`XCP_UNDEFINED_CALSEG_NUM` for blocks) | `OPTION_CAL_SEGMENTS` | — |
 | `XcpResetAllCalSegs()` | function | Switch all segments to their default page (emergency) | `OPTION_CAL_SEGMENTS`, `OPTION_ENABLE_PERSISTENCE` | — |
-| `XcpFreeze()` | function | Write the working pages to the persistence file; they become the defaults of the next run | `OPTION_CAL_SEGMENTS`, `OPTION_ENABLE_PERSISTENCE` | silkit_demo |
-| `XcpBinWrite(epk)` | function | Create the persistence file with the current working pages as defaults | `OPTION_ENABLE_PERSISTENCE` | — |
+| `XcpFreeze()` | function | Write the active pages (normally the working pages) to the persistence file; they become the defaults of the next run | `OPTION_CAL_SEGMENTS`, `OPTION_ENABLE_PERSISTENCE` | silkit_demo |
+| `XcpBinWrite(epk)` | function | Create the persistence file with the events, segments and their current default pages (done by `A2lFinalize()`) | `OPTION_ENABLE_PERSISTENCE` | — |
 
 ### 1.5 Calibration segments: macros (C only)
 
