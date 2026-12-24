@@ -517,6 +517,11 @@ impl Session {
         &self.ecu_name
     }
 
+    /// Name of the A2L file of the target (GET_ID 1, IDT_ASAM_NAME), without extension; empty if the target has none
+    pub fn a2l_name(&self) -> &str {
+        &self.a2l_name
+    }
+
     /// EPK reported by the target, empty if not connected or not supported by the target
     pub fn ecu_epk(&self) -> &str {
         &self.ecu_epk

@@ -82,16 +82,27 @@ impl XcpClient {
         }
     }
 
+    // The size of a file of the target, with GET_ID, which sets the MTA for its upload
+    // Error::NotAvailable: the target has none. It answers size 0, or it does not know the id type or the command
+    async fn get_file_size(&mut self, id_type: u8, name: &str) -> Result<u32, Box<dyn Error>> {
+        let missing = |why: String| Box::new(crate::Error::NotAvailable(format!("{} file not available on the target, GET_ID {} {}", name, id_type, why)));
+        match self.get_id(id_type).await {
+            Ok((0, _)) => Err(missing("returned size 0".to_string())),
+            Ok((size, _)) => Ok(size),
+            Err(e) => match e.downcast_ref::<XcpError>().map(|e| e.get_error_code()) {
+                Some(xcp::CRC_OUT_OF_RANGE | xcp::CRC_CMD_UNKNOWN | xcp::CRC_SUBCMD_UNKNOWN) => Err(missing(format!("failed: {}", e))),
+                _ => Err(e),
+            },
+        }
+    }
+
     //-------------------------------------------------------------------------------------------------
     // ELF upload
 
     /// Upload the ELF file of the target (GET_ID with the id type of XCPlite for the ELF file) and write it to a file
     pub async fn upload_elf_file<P: AsRef<std::path::Path>>(&mut self, elf_path: &P) -> Result<(), Box<dyn Error>> {
         // Send XCP GET_ID IDT_VECTOR_ELF_UPLOAD command to set MTA
-        let (file_size, _) = self.get_id(IDT_VECTOR_ELF_UPLOAD).await?;
-        if file_size == 0 {
-            return Err("ELF file not available on the target, GET_ID returned size 0".into());
-        }
+        let file_size = self.get_file_size(IDT_VECTOR_ELF_UPLOAD, "ELF").await?;
 
         // Check if the ELF file already exists and warn about overwriting
         if elf_path.as_ref().exists() {
@@ -112,10 +123,7 @@ impl XcpClient {
     /// Upload the A2L file of the target (GET_ID 4) and write it to a file
     pub async fn upload_a2l_file<P: AsRef<std::path::Path>>(&mut self, a2l_path: &P) -> Result<(), Box<dyn Error>> {
         // Send XCP GET_ID 4 command to set MTA
-        let (file_size, _) = self.get_id(IDT_ASAM_UPLOAD).await?;
-        if file_size == 0 {
-            return Err("A2L file not available on the target, GET_ID 4 returned size 0".into());
-        }
+        let file_size = self.get_file_size(IDT_ASAM_UPLOAD, "A2L").await?;
 
         // Check if the A2L file already exists and warn about overwriting
         if a2l_path.as_ref().exists() {

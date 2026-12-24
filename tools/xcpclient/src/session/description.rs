@@ -130,6 +130,14 @@ fn epk_mismatch_is_error(file_epk: &str, target_epk: &str) -> crate::Result<()> 
     })
 }
 
+// A file the target does not have stays an error of its own kind, everything else is a text which says what failed
+fn upload_failed(name: &str, e: Box<dyn std::error::Error>) -> crate::Error {
+    match crate::Error::from(e) {
+        crate::Error::NotAvailable(message) => crate::Error::NotAvailable(message),
+        e => format!("{} upload failed: {}", name, e).into(),
+    }
+}
+
 impl Session {
     /// Load the description of the target into the XCP client: upload the A2L file, create it or load it from a file
     /// Works connected and, for the creation from an ELF file and the load from a file, not connected
@@ -349,13 +357,13 @@ impl Session {
 
         // A file name the user has given is used as it is
         if !a2l_name_from_target && self.a2l_path.exists() {
-            warn!("A2L file {} already exists, overwriting", self.a2l_path.display());
+            info!("A2L file {} already exists, overwriting", self.a2l_path.display());
         }
 
         // Upload A2L file
         let res = self.xcp_client.upload_a2l_into_registry(&self.a2l_path, reg).await;
         if let Err(e) = res {
-            return Err(format!("A2L upload failed: {}", e).into());
+            return Err(upload_failed("A2L", e));
         }
         Ok(())
     }
@@ -418,7 +426,7 @@ impl Session {
                 info!("Upload ELF file: {}", elf_filename);
                 let res = self.xcp_client.upload_elf_file(elf_filename).await;
                 if let Err(e) = res {
-                    return Err(format!("ELF upload failed: {}", e).into());
+                    return Err(upload_failed("ELF", e));
                 }
             }
 

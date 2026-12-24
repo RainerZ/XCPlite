@@ -5,6 +5,11 @@ All notable changes to xcpclient are documented in this file. Changes to the XCP
 xcpclient is released together with XCPlite. Each entry names the xcpclient version (`version` in `Cargo.toml`) and the XCPlite version it was released with.
 
 
+## Unreleased
+
+- `Error::NotAvailable`: the target does not provide its A2L or ELF file for an upload. Before, this was a text like every other failure of an upload.
+- `Session::a2l_name`: the name of the A2L file the target reports.
+
 ## [4.4.0] - XCPlite V2.5.0
 
 - Lost DAQ packets: a gap of 65536 packets or more was counted modulo 65536 (16 bit transport layer counter). The multiples of 65536 are now estimated from the time of the gap and the packet rate before it, with a warning in the log.

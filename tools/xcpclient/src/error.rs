@@ -21,6 +21,9 @@ pub enum Error {
         /// EPK of the target
         target: String,
     },
+    /// The target does not provide this file for an upload (A2L or ELF), with the text that says so. Any other failure of an
+    /// upload is another error: a file which was not transferred may be there
+    NotAvailable(String),
     /// None of the signals can be measured
     NothingToMeasure,
     /// The name is not a signal or parameter of the A2L file
@@ -40,6 +43,7 @@ impl std::fmt::Display for Error {
             Error::Xcp(e) => write!(f, "{}", e),
             Error::NotConnected => write!(f, "Not connected"),
             Error::EpkMismatch { file, target } => write!(f, "EPK mismatch: the file has EPK '{}', the target has EPK '{}'", file, target),
+            Error::NotAvailable(message) => write!(f, "{}", message),
             Error::NothingToMeasure => write!(f, "None of the signals can be measured"),
             Error::UnknownName(name) => write!(f, "'{}' is not a signal or parameter of the A2L file", name),
             Error::Io(e) => write!(f, "{}", e),
@@ -133,6 +137,9 @@ mod tests {
 
         let boxed: Box<dyn std::error::Error> = Box::new(Error::NothingToMeasure);
         assert!(matches!(Error::from(boxed), Error::NothingToMeasure));
+
+        let boxed: Box<dyn std::error::Error> = Box::new(Error::NotAvailable("no file".to_string()));
+        assert!(matches!(Error::from(boxed), Error::NotAvailable(_)));
 
         let boxed: Box<dyn std::error::Error> = "text".into();
         assert!(matches!(Error::from(boxed), Error::Message(message) if message == "text"));
