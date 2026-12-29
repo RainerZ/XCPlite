@@ -20,7 +20,7 @@
 // find_package(xcplite) reports to a consuming project.
 #define OPTION_VERSION_MAJOR 2
 #define OPTION_VERSION_MINOR 5
-#define OPTION_VERSION_PATCH 0
+#define OPTION_VERSION_PATCH 1
 
 // CANape version compatibility
 // Disable workarounds for CANape versions < 24SP2
@@ -75,9 +75,9 @@
 
 #define OPTION_ENABLE_TCP
 #define OPTION_ENABLE_UDP
-#define OPTION_MTU 1500
-// #define OPTION_MTU 8000     // IP MTU; jumbo frames support depends on path MTU in your network
-#define OPTION_SERVER_FORCEFULL_TERMINATION // Don't wait for the rx and tx thread to finish, just terminate them
+// #define OPTION_MTU 1500
+#define OPTION_MTU 8000 // IP MTU; jumbo frames support depends on path MTU in your network
+// #define OPTION_SERVER_FORCEFULL_TERMINATION // Don't wait for the rx and tx thread to finish, just terminate them
 
 // Use a CRC-16/CCITT lookup table for a small performance optimization in checksum calculation (kept for compatibility)
 // #define OPTION_CRC16_CCITT_TABLE
@@ -90,11 +90,11 @@
 #ifdef OPTION_CAL_SEGMENTS
 
 // Maximum number of calibration segments
-#define OPTION_CAL_SEGMENT_COUNT 8
+#define OPTION_CAL_SEGMENT_COUNT (64)
 
 // Total memory pool size for all calibration segments (header + 4 pages each)
 // Must be large enough for all XcpCreateCalSeg() calls combined
-#define OPTION_CAL_MEM_SIZE (1024 * 5) // 5 KB default
+#define OPTION_CAL_MEM_SIZE (1024 * 16) // 5 KB default
 
 // RCU algorithm for calibration segment updates, see docs/CAL_RCU.md
 // Defined: Publishing does not depend on reader progress
@@ -146,18 +146,18 @@
 
 // Maximum number of DAQ events (integer value, must be even)
 // If OPTION_DAQ_EVENT_LIST is off, event number is still bound and used for lookup optimization
-#define OPTION_DAQ_EVENT_COUNT (32)
+#define OPTION_DAQ_EVENT_COUNT (128)
 
 // Enable DAQ contexts and spans
 // A context is a named identity ("who is executing"), for example a class instance or a worker thread.
 // An event may belong to a context, it is then named <context name>.<event name>.
 // Enables XcpCreateContext, XcpCreateContextEvent, XcpRegisterSpanName and the C++ API in xcplib_context.hpp (xcp::Context, xcp::Scope, DaqSpan, DaqEventCtxVar)
 // (Needs OPTION_DAQ_EVENT_LIST and on-target A2L generation, available in the default and the shm configuration only)
-// #define OPTION_DAQ_CONTEXT_LIST
+#define OPTION_DAQ_CONTEXT_LIST
 
 // Maximum number of contexts
 // Needs 16 bytes of memory per context
-#define OPTION_DAQ_CONTEXT_COUNT (8)
+#define OPTION_DAQ_CONTEXT_COUNT (64)
 
 // Register the span names at link time in the linker section xcp_spans, instead of at runtime in a span name list
 // DaqSpan emits a constant descriptor with the span name, the span id is the position of the descriptor in the section + 1

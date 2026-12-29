@@ -5,7 +5,7 @@
 
 // Number of signal generator instances
 // The instances have the index 0..kSignalGeneratorCount-1 and the names SigGen0, SigGen1, ...
-constexpr uint32_t kSignalGeneratorCount = 2;
+constexpr uint32_t kSignalGeneratorCount = 4;
 
 // Size of the sample queue shared by all signal generators (in samples)
 constexpr size_t kSampleQueueSize = 256;
@@ -17,7 +17,7 @@ constexpr size_t kSampleQueueSize = 256;
 #define OPTION_CONTEXT
 
 // Create spans and span links
-// #define OPTION_SPAN
+#define OPTION_SPAN
 
 #endif
 

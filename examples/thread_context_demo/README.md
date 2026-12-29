@@ -104,6 +104,17 @@ Try both to see the problem and its solution. Delete the generated `.a2l` and `.
 
 ## Build and run
 
+The configuration needed for this demo is not default: 
+
+```c
+// In main.hpp
+#define OPTION_SPAN // Enable spans in the demo code
+
+// In xcplib_cfg.h
+#define OPTION_MTU 8000 // Recommended for maximum event throughput
+#define OPTION_DAQ_CONTEXT_LIST // Enable context and span in the library
+```
+
 ```bash
 ./build.sh examples
 ./build/thread_context_demo

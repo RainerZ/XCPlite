@@ -88,7 +88,7 @@ Exactly one epoch and one resolution option must be defined.
 | Parameter | Description |
 |-----------|-------------|
 | `OPTION_CAL_SEGMENTS` | Enables calibration segment management and the API for thread-safe calibration (`XCP_ENABLE_CALSEG_LIST`). Without it, the addressing scheme is `XCPLITE__AXSDD` (default: defined) |
-| `OPTION_CAL_SEGMENT_COUNT` | Maximum number of calibration segments, including the EPK segment (default: 8) |
+| `OPTION_CAL_SEGMENT_COUNT` | Maximum number of calibration segments, including the EPK segment |
 | `OPTION_CAL_MEM_SIZE` | Total memory pool size for all calibration segments (header and pages), must be large enough for all segments combined (default: 5 KB, 4 KB in `rtos`) |
 | `OPTION_CAL_RCU_REFCOUNT` | RCU algorithm for calibration segments. Undefined - lock count and page hand-over (wait-free lock, publishing depends on the readers). Defined - per page reference counting (lock-free lock, publishing independent of reader progress, `XcpUnlockCalSeg`/`CalSegUnlock`/`CalBlkUnlock` take the page pointer returned by the lock), only for special needs such as slow readers of configuration parameters. See [CAL_RCU.md](CAL_RCU.md) (default: undefined) |
 | `OPTION_CAL_SEGMENTS_SINGLE_PAGE` | Single page mode, disables the calibration page commands GET/SET_CAL_PAGE and COPY_CAL_PAGE, not compatible with `OPTION_CAL_SEGMENTS_START_ON_REFERENCE_PAGE` (default: undefined) |

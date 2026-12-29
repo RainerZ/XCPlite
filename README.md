@@ -256,3 +256,7 @@ See the [detailed XCP introduction](docs/XCP_INTRODUCTION.md) or visit:
 
 See [LICENSE](LICENSE) file for details.
 The Rust tools in `tools/` (`xcpclient`, `bintool`) are licensed under either of Apache License, Version 2.0 or MIT license, at your option, see their `LICENSE-APACHE` and `LICENSE-MIT`.
+
+## Open issues
+
+- Improve behavaviour when XCP_MAX_CALSEG_COUNT exceeded 
