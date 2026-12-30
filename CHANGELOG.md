@@ -5,7 +5,13 @@ All notable changes to XCPlite are documented in this file.
 The changes of the `xcpclient` tool are documented in [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md), this file only notes the xcpclient version of each release.
 
 
-## [V2.5.0] (planned, unreleased)
+## [V2.5.1] (planned, unreleased)
+
+Rust tools:
+- xcpclient 4.6.0, see [tools/xcpclient/CHANGELOG.md](tools/xcpclient/CHANGELOG.md).
+
+
+## [V2.5.0]
 
 Changes:
 - Contexts and spans are off by default. Define `OPTION_DAQ_CONTEXT_LIST` to use `xcplib_context.hpp`.

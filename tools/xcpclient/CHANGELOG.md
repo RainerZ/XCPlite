@@ -5,7 +5,10 @@ All notable changes to xcpclient are documented in this file. Changes to the XCP
 xcpclient is released together with XCPlite. Each entry names the xcpclient version (`version` in `Cargo.toml`) and the XCPlite version it was released with.
 
 
-## [4.5.0]
+## [4.6.0]
+
+
+## [4.5.0] (in XCPlite 2.5.0)
 
 - Protocol default of the cli tool is now UDP, also in the config file template `xcpclient.toml`.
 - New `Error::NotAvailable`: the target does not provide its A2L or ELF file for an upload.
