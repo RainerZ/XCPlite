@@ -1126,6 +1126,7 @@ mod tests {
             axis: false,
             axes: [Some(xcpclient::xcp_client::XcpAxis::Shared("params.curve_axis".to_string())), None],
             unit: "ms".to_string(),
+            comment: String::new(),
             limits: Some(A2lLimits { lower: 0.0, upper: 100.0 }),
             conversion: xcpclient::xcp_client::A2lConversion::default(),
         };

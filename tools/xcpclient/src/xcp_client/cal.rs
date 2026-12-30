@@ -40,6 +40,8 @@ pub struct XcpParameterInfo {
     pub axes: [Option<XcpAxis>; 2],
     /// Unit, empty if there is none
     pub unit: String,
+    /// Comment (the long identifier of the A2L object, of a struct field that of its typedef), empty if there is none
+    pub comment: String,
     /// Limits from the A2L file, physical values, None for a value which is not a basic type
     pub limits: Option<A2lLimits>,
     /// Conversion of a raw value to the physical value
@@ -120,6 +122,7 @@ impl XcpClient {
             axis: instance.is_axis(),
             axes: [axis(instance.x_axis_ref(), instance.x_axis_conv()), axis(instance.y_axis_ref(), instance.y_axis_conv())],
             unit: conversion.unit().to_string(),
+            comment: instance.comment().to_string(),
             limits,
             conversion,
         })
@@ -1288,7 +1291,13 @@ mod tests {
             support().set_x_axis_conv(Some("NO_COMPU_METHOD")).set_y_axis_ref(Some("params.curve_axis")),
             0x8001_0040,
         );
-        add("params.delay_us", McObjectType::Characteristic, (1, 1), support(), 0x8001_0080);
+        add(
+            "params.delay_us",
+            McObjectType::Characteristic,
+            (1, 1),
+            support().set_comment("Mainloop delay"),
+            0x8001_0080,
+        );
         let addr: std::net::SocketAddr = "127.0.0.1:5555".parse().unwrap();
         let mut client = XcpClient::new(TransportProtocol::Udp, addr, addr);
         client.set_registry(reg);
@@ -1309,7 +1318,9 @@ mod tests {
             map.axes,
             [Some(XcpAxis::Fixed("NO_COMPU_METHOD".to_string())), Some(XcpAxis::Shared("params.curve_axis".to_string()))]
         );
-        assert_eq!(client.parameter_info("params.delay_us").unwrap().axes, [None, None]);
+        let delay = client.parameter_info("params.delay_us").unwrap();
+        assert_eq!((delay.axes, delay.comment.as_str()), ([None, None], "Mainloop delay"));
+        assert_eq!(map.comment, "");
 
         assert_eq!(client.describe_parameter("params.curve").unwrap(), "curve [8], x axis shared params.curve_axis");
         assert_eq!(client.describe_parameter("params.curve_axis").unwrap(), "axis [8]");
